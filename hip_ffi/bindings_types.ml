@@ -228,6 +228,37 @@ let sexp_of_hip_jit_option = function
   | HIP_JIT_OPTION_UNCATEGORIZED i64 ->
       Sexplib0.Sexp.List [ str_atom "HIP_JIT_OPTION_UNCATEGORIZED"; str_atom (Int64.to_string i64) ]
 
+type hip_function_attribute =
+  | HIP_FUNC_ATTRIBUTE_MAX_THREADS_PER_BLOCK
+  | HIP_FUNC_ATTRIBUTE_SHARED_SIZE_BYTES
+  | HIP_FUNC_ATTRIBUTE_CONST_SIZE_BYTES
+  | HIP_FUNC_ATTRIBUTE_LOCAL_SIZE_BYTES
+  | HIP_FUNC_ATTRIBUTE_NUM_REGS
+  | HIP_FUNC_ATTRIBUTE_PTX_VERSION
+  | HIP_FUNC_ATTRIBUTE_BINARY_VERSION
+  | HIP_FUNC_ATTRIBUTE_CACHE_MODE_CA
+  | HIP_FUNC_ATTRIBUTE_MAX_DYNAMIC_SHARED_SIZE_BYTES
+  | HIP_FUNC_ATTRIBUTE_PREFERRED_SHARED_MEMORY_CARVEOUT
+  | HIP_FUNC_ATTRIBUTE_UNCATEGORIZED of int64
+
+let sexp_of_hip_function_attribute = function
+  | HIP_FUNC_ATTRIBUTE_MAX_THREADS_PER_BLOCK ->
+      str_atom "HIP_FUNC_ATTRIBUTE_MAX_THREADS_PER_BLOCK"
+  | HIP_FUNC_ATTRIBUTE_SHARED_SIZE_BYTES -> str_atom "HIP_FUNC_ATTRIBUTE_SHARED_SIZE_BYTES"
+  | HIP_FUNC_ATTRIBUTE_CONST_SIZE_BYTES -> str_atom "HIP_FUNC_ATTRIBUTE_CONST_SIZE_BYTES"
+  | HIP_FUNC_ATTRIBUTE_LOCAL_SIZE_BYTES -> str_atom "HIP_FUNC_ATTRIBUTE_LOCAL_SIZE_BYTES"
+  | HIP_FUNC_ATTRIBUTE_NUM_REGS -> str_atom "HIP_FUNC_ATTRIBUTE_NUM_REGS"
+  | HIP_FUNC_ATTRIBUTE_PTX_VERSION -> str_atom "HIP_FUNC_ATTRIBUTE_PTX_VERSION"
+  | HIP_FUNC_ATTRIBUTE_BINARY_VERSION -> str_atom "HIP_FUNC_ATTRIBUTE_BINARY_VERSION"
+  | HIP_FUNC_ATTRIBUTE_CACHE_MODE_CA -> str_atom "HIP_FUNC_ATTRIBUTE_CACHE_MODE_CA"
+  | HIP_FUNC_ATTRIBUTE_MAX_DYNAMIC_SHARED_SIZE_BYTES ->
+      str_atom "HIP_FUNC_ATTRIBUTE_MAX_DYNAMIC_SHARED_SIZE_BYTES"
+  | HIP_FUNC_ATTRIBUTE_PREFERRED_SHARED_MEMORY_CARVEOUT ->
+      str_atom "HIP_FUNC_ATTRIBUTE_PREFERRED_SHARED_MEMORY_CARVEOUT"
+  | HIP_FUNC_ATTRIBUTE_UNCATEGORIZED i64 ->
+      Sexplib0.Sexp.List
+        [ str_atom "HIP_FUNC_ATTRIBUTE_UNCATEGORIZED"; str_atom (Int64.to_string i64) ]
+
 type hip_limit = HIP_LIMIT_STACK_SIZE | HIP_LIMIT_PRINTF_FIFO_SIZE | HIP_LIMIT_MALLOC_HEAP_SIZE
 
 let sexp_of_hip_limit = function
@@ -458,6 +489,52 @@ module Types (T : Ctypes.TYPE) = struct
         (HIP_JIT_OPTION_MAX_THREADS_PER_BLOCK, hip_jit_option_max_threads_per_block);
         (HIP_JIT_OPTION_IR_TO_ISA_OPT_EXT, hip_jit_option_ir_to_isa_opt_ext);
         (HIP_JIT_OPTION_IR_TO_ISA_OPT_COUNT_EXT, hip_jit_option_ir_to_isa_opt_count_ext);
+      ]
+
+  (* enum hipFunction_attribute: per-kernel properties of a linked [hipFunction_t]. *)
+  let hip_func_attribute_max_threads_per_block =
+    T.constant "HIP_FUNC_ATTRIBUTE_MAX_THREADS_PER_BLOCK" T.int64_t
+
+  let hip_func_attribute_shared_size_bytes =
+    T.constant "HIP_FUNC_ATTRIBUTE_SHARED_SIZE_BYTES" T.int64_t
+
+  let hip_func_attribute_const_size_bytes =
+    T.constant "HIP_FUNC_ATTRIBUTE_CONST_SIZE_BYTES" T.int64_t
+
+  let hip_func_attribute_local_size_bytes =
+    T.constant "HIP_FUNC_ATTRIBUTE_LOCAL_SIZE_BYTES" T.int64_t
+
+  let hip_func_attribute_num_regs = T.constant "HIP_FUNC_ATTRIBUTE_NUM_REGS" T.int64_t
+  let hip_func_attribute_ptx_version = T.constant "HIP_FUNC_ATTRIBUTE_PTX_VERSION" T.int64_t
+
+  let hip_func_attribute_binary_version =
+    T.constant "HIP_FUNC_ATTRIBUTE_BINARY_VERSION" T.int64_t
+
+  let hip_func_attribute_cache_mode_ca = T.constant "HIP_FUNC_ATTRIBUTE_CACHE_MODE_CA" T.int64_t
+
+  let hip_func_attribute_max_dynamic_shared_size_bytes =
+    T.constant "HIP_FUNC_ATTRIBUTE_MAX_DYNAMIC_SHARED_SIZE_BYTES" T.int64_t
+
+  let hip_func_attribute_preferred_shared_memory_carveout =
+    T.constant "HIP_FUNC_ATTRIBUTE_PREFERRED_SHARED_MEMORY_CARVEOUT" T.int64_t
+
+  let hip_function_attribute =
+    T.enum ~typedef:true
+      ~unexpected:(fun error_code -> HIP_FUNC_ATTRIBUTE_UNCATEGORIZED error_code)
+      "hipFunction_attribute"
+      [
+        (HIP_FUNC_ATTRIBUTE_MAX_THREADS_PER_BLOCK, hip_func_attribute_max_threads_per_block);
+        (HIP_FUNC_ATTRIBUTE_SHARED_SIZE_BYTES, hip_func_attribute_shared_size_bytes);
+        (HIP_FUNC_ATTRIBUTE_CONST_SIZE_BYTES, hip_func_attribute_const_size_bytes);
+        (HIP_FUNC_ATTRIBUTE_LOCAL_SIZE_BYTES, hip_func_attribute_local_size_bytes);
+        (HIP_FUNC_ATTRIBUTE_NUM_REGS, hip_func_attribute_num_regs);
+        (HIP_FUNC_ATTRIBUTE_PTX_VERSION, hip_func_attribute_ptx_version);
+        (HIP_FUNC_ATTRIBUTE_BINARY_VERSION, hip_func_attribute_binary_version);
+        (HIP_FUNC_ATTRIBUTE_CACHE_MODE_CA, hip_func_attribute_cache_mode_ca);
+        ( HIP_FUNC_ATTRIBUTE_MAX_DYNAMIC_SHARED_SIZE_BYTES,
+          hip_func_attribute_max_dynamic_shared_size_bytes );
+        ( HIP_FUNC_ATTRIBUTE_PREFERRED_SHARED_MEMORY_CARVEOUT,
+          hip_func_attribute_preferred_shared_memory_carveout );
       ]
 
   (* enum hipLimit_t (not a typedef) *)

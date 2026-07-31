@@ -757,6 +757,27 @@ module Module = struct
     check "hip_module_get_function" @@ Hip.hip_module_get_function func module_ name;
     { func = !@func; owning_module = module_ }
 
+  type function_attribute = Hip_ffi.Bindings_types.hip_function_attribute =
+    | HIP_FUNC_ATTRIBUTE_MAX_THREADS_PER_BLOCK
+    | HIP_FUNC_ATTRIBUTE_SHARED_SIZE_BYTES
+    | HIP_FUNC_ATTRIBUTE_CONST_SIZE_BYTES
+    | HIP_FUNC_ATTRIBUTE_LOCAL_SIZE_BYTES
+    | HIP_FUNC_ATTRIBUTE_NUM_REGS
+    | HIP_FUNC_ATTRIBUTE_PTX_VERSION
+    | HIP_FUNC_ATTRIBUTE_BINARY_VERSION
+    | HIP_FUNC_ATTRIBUTE_CACHE_MODE_CA
+    | HIP_FUNC_ATTRIBUTE_MAX_DYNAMIC_SHARED_SIZE_BYTES
+    | HIP_FUNC_ATTRIBUTE_PREFERRED_SHARED_MEMORY_CARVEOUT
+    | HIP_FUNC_ATTRIBUTE_UNCATEGORIZED of int64
+
+  let sexp_of_function_attribute = sexp_of_hip_function_attribute
+
+  let get_function_attribute func attribute =
+    let open Ctypes in
+    let value = allocate int 0 in
+    check "hip_func_get_attribute" @@ Hip.hip_func_get_attribute value attribute func.func;
+    !@value
+
   let get_global module_ ~name =
     let open Ctypes in
     let devptr = allocate_n hip_deviceptr ~count:1 in

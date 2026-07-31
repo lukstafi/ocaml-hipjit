@@ -157,6 +157,10 @@ module Functions (F : Ctypes.FOREIGN) = struct
     F.foreign "hipModuleGetFunction"
       F.(ptr hip_function @-> hip_module @-> string @-> returning E.hip_result)
 
+  let hip_func_get_attribute =
+    F.foreign "hipFuncGetAttribute"
+      F.(ptr int @-> E.hip_function_attribute @-> hip_function @-> returning E.hip_result)
+
   let hip_module_get_global =
     F.foreign "hipModuleGetGlobal"
       F.(ptr hip_deviceptr @-> ptr size_t @-> hip_module @-> string @-> returning E.hip_result)
