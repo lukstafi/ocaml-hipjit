@@ -108,6 +108,43 @@ let () =
   Hip.Stream.destroy stream2;
   Hip.Stream.destroy stream2;
   Printf.printf "stream destroy is idempotent: true\n%!";
+  (* Per-kernel attributes of a linked function. [saxpy] keeps everything in registers, so its
+     private segment is small; a kernel with a large dynamically-indexed local array is forced into
+     scratch. Reporting that size before launch is the point of the query: the runtime validates
+     the scratch budget only at dispatch, where an over-budget kernel aborts the queue. *)
+  let saxpy_local =
+    Hip.Module.get_function_attribute saxpy Hip.Module.HIP_FUNC_ATTRIBUTE_LOCAL_SIZE_BYTES
+  in
+  let saxpy_regs =
+    Hip.Module.get_function_attribute saxpy Hip.Module.HIP_FUNC_ATTRIBUTE_NUM_REGS
+  in
+  Printf.printf "saxpy private segment is small: %b\n%!" (saxpy_local >= 0 && saxpy_local < 4096);
+  Printf.printf "saxpy uses a positive number of registers: %b\n%!" (saxpy_regs > 0);
+  let scratch_code =
+    Hiprtc.compile_to_code ~name:"scratch.hip" ~options:[] ~with_debug:false
+      ~hip_src:
+        {|
+extern "C" __global__ void big_scratch(float *out, int seed) {
+  float buf[8192];
+  for (int i = 0; i < 8192; ++i) buf[i] = (float)(i + seed);
+  int idx = seed % 8192;
+  float s = 0.f;
+  for (int i = 0; i < 8192; i += 17) s += buf[(i + idx) % 8192];
+  out[threadIdx.x] = s;
+}
+|}
+  in
+  let scratch_module = Hip.Module.load_data scratch_code in
+  let big_scratch = Hip.Module.get_function scratch_module ~name:"big_scratch" in
+  let big_local =
+    Hip.Module.get_function_attribute big_scratch Hip.Module.HIP_FUNC_ATTRIBUTE_LOCAL_SIZE_BYTES
+  in
+  (* 8192 floats = 32 KiB, before the frame's own overhead. *)
+  Printf.printf "big_scratch reports its private segment: %b\n%!" (big_local >= 32768);
+  Printf.printf "big_scratch max threads per block is positive: %b\n%!"
+    (Hip.Module.get_function_attribute big_scratch
+       Hip.Module.HIP_FUNC_ATTRIBUTE_MAX_THREADS_PER_BLOCK
+    > 0);
   Hip.Deviceptr.mem_free dx;
   Hip.Deviceptr.mem_free dy;
   Hip.Deviceptr.mem_free dout;

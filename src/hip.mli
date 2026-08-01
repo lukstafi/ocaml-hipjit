@@ -339,6 +339,28 @@ module Module : sig
   (** Retrieves the kernel with the given name (as compiled, i.e. the [extern "C"] name or the
       mangled name) from the module. *)
 
+  type function_attribute = Hip_ffi.Bindings_types.hip_function_attribute =
+    | HIP_FUNC_ATTRIBUTE_MAX_THREADS_PER_BLOCK
+    | HIP_FUNC_ATTRIBUTE_SHARED_SIZE_BYTES
+    | HIP_FUNC_ATTRIBUTE_CONST_SIZE_BYTES
+    | HIP_FUNC_ATTRIBUTE_LOCAL_SIZE_BYTES
+    | HIP_FUNC_ATTRIBUTE_NUM_REGS
+    | HIP_FUNC_ATTRIBUTE_PTX_VERSION
+    | HIP_FUNC_ATTRIBUTE_BINARY_VERSION
+    | HIP_FUNC_ATTRIBUTE_CACHE_MODE_CA
+    | HIP_FUNC_ATTRIBUTE_MAX_DYNAMIC_SHARED_SIZE_BYTES
+    | HIP_FUNC_ATTRIBUTE_PREFERRED_SHARED_MEMORY_CARVEOUT
+    | HIP_FUNC_ATTRIBUTE_UNCATEGORIZED of int64
+
+  val sexp_of_function_attribute : function_attribute -> Sexplib0.Sexp.t
+
+  val get_function_attribute : func -> function_attribute -> int
+  (** [hipFuncGetAttribute] on a linked kernel. The attribute of most interest to a code generator
+      is [HIP_FUNC_ATTRIBUTE_LOCAL_SIZE_BYTES]: the kernel's private (scratch) segment size per
+      work-item. The compiler decides it, and the runtime only validates it at dispatch — by which
+      point an over-budget kernel aborts the queue rather than failing gracefully. Querying it
+      after linking lets a caller decline such a kernel before it is ever launched. *)
+
   val get_global : t -> name:string -> Deviceptr.t * Unsigned.size_t
   (** Retrieves the device pointer and size of the [__device__] global variable with the given
       name. The result does not own its memory (freeing it is a no-op for the module's lifetime;
