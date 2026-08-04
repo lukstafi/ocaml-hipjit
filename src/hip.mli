@@ -550,10 +550,14 @@ end
     call. Mirrors the CUDA graph API (cudajit's [Cuda.Graph]). *)
 module Graph : sig
   type t
-  (** A captured graph template ([hipGraph_t]), not yet executable. *)
+  (** A captured graph template ([hipGraph_t]), not yet executable. The graph value retains the
+      OCaml-side resources of the operations captured into it (kernels — and through them their
+      modules — kernel parameters, device pointers), so a {!Stream.synchronize} of the capture
+      stream cannot free resources a replay still needs. *)
 
   type exec
-  (** An instantiated, executable graph ([hipGraphExec_t]). *)
+  (** An instantiated, executable graph ([hipGraphExec_t]); retains the captured operations'
+      resources like {!t}. *)
 
   val sexp_of_t : t -> Sexplib0.Sexp.t
   val sexp_of_exec : exec -> Sexplib0.Sexp.t
@@ -580,7 +584,10 @@ module Graph : sig
       {!exec_destroy}, but only once no launch of it is pending (synchronize the stream first). *)
 
   val launch : exec -> Stream.t -> unit
-  (** Enqueues the whole captured work sequence on the stream, as one API call. *)
+  (** Enqueues the whole captured work sequence on the stream, as one API call. The stream retains
+      the exec until it is synchronized (mirroring {!Stream.launch_kernel}'s argument retention),
+      so dropping the last reference to a launched exec cannot destroy it while the launch is
+      pending. *)
 
   val destroy : t -> unit
   (** Eagerly destroys the graph template. Idempotent; the finalizer covers the non-eager case. *)

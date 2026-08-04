@@ -321,9 +321,14 @@ type stream = {
   mutable owned_events : delimited_event list;
   stream : hip_stream;
   destroyed : atomic_bool;
+  mutable capture_baseline : (lifetime list[@sexp.opaque]) option;
+      (* The [args_lifetimes] value snapshotted by [Graph.begin_capture]: records consed on since
+         then are the operations captured into the graph, and [Graph.end_capture] moves their
+         retention onto the graph value (a stream synchronize must not release resources a graph
+         replay still needs). *)
 }
 
-let sexp_of_stream { args_lifetimes = _; owned_events; stream; destroyed } =
+let sexp_of_stream { args_lifetimes = _; owned_events; stream; destroyed; capture_baseline = _ } =
   Sexplib0.Sexp.List
     [
       Sexplib0.Sexp.List [ Sexplib0.Sexp.Atom "args_lifetimes"; Sexplib0.Sexp.Atom "<opaque>" ];
@@ -363,6 +368,7 @@ let no_stream =
     owned_events = [];
     stream = Ctypes.(coerce (ptr void) hip_stream null);
     destroyed = Atomic.make false;
+    capture_baseline = None;
   }
 
 module Context = struct
@@ -926,6 +932,7 @@ module Stream = struct
         owned_events = [];
         stream = !@stream;
         destroyed = Atomic.make false;
+        capture_baseline = None;
       }
     in
     Stdlib.Gc.finalise destroy stream;
@@ -1085,20 +1092,31 @@ module Delimited_event = struct
 end
 
 module Graph = struct
-  type t = Graph of { graph : hip_graph; destroyed : atomic_bool }
-  type exec = Exec of { exec : hip_graph_exec; destroyed : atomic_bool }
+  type t =
+    | Graph of {
+        graph : hip_graph;
+        destroyed : atomic_bool;
+        captured_lifetimes : lifetime list;
+            (* The [args_lifetimes] records of the operations captured into this graph (kernels
+               retaining their modules, kernel parameters, device pointers): graph nodes reference
+               them on every replay, so their retention moves from the capture stream — where a
+               synchronize would release them — onto the graph and, via [instantiate], onto the
+               executable graph. *)
+      }
+
+  type exec = Exec of { exec : hip_graph_exec; destroyed : atomic_bool; captured_lifetimes : lifetime list }
 
   let sexp_of_hip_graph (graph : hip_graph) = sexp_of_voidp @@ Ctypes.to_voidp graph
   let sexp_of_hip_graph_exec (exec : hip_graph_exec) = sexp_of_voidp @@ Ctypes.to_voidp exec
 
-  let sexp_of_t (Graph { graph; destroyed }) =
+  let sexp_of_t (Graph { graph; destroyed; captured_lifetimes = _ }) =
     Sexplib0.Sexp.List
       [
         Sexplib0.Sexp.List [ str_atom "graph"; sexp_of_hip_graph graph ];
         Sexplib0.Sexp.List [ str_atom "destroyed"; sexp_of_atomic_bool destroyed ];
       ]
 
-  let sexp_of_exec (Exec { exec; destroyed }) =
+  let sexp_of_exec (Exec { exec; destroyed; captured_lifetimes = _ }) =
     Sexplib0.Sexp.List
       [
         Sexplib0.Sexp.List [ str_atom "exec"; sexp_of_hip_graph_exec exec ];
@@ -1119,36 +1137,55 @@ module Graph = struct
 
   let begin_capture ?(mode = GLOBAL) stream =
     check "hip_stream_begin_capture"
-    @@ Hip.hip_stream_begin_capture stream.stream (hip_of_capture_mode mode)
+    @@ Hip.hip_stream_begin_capture stream.stream (hip_of_capture_mode mode);
+    stream.capture_baseline <- Some stream.args_lifetimes
 
   (* Idempotent, because destroys are both part of the public API and GC finalizers. *)
-  let destroy (Graph { graph; destroyed }) =
+  let destroy (Graph { graph; destroyed; captured_lifetimes = _ }) =
     if Atomic.compare_and_set destroyed false true then
       check "hip_graph_destroy" @@ Hip.hip_graph_destroy graph
 
+  (* The records consed onto [args_lifetimes] since the [baseline] snapshot: the operations
+     captured between [begin_capture] and [end_capture]. *)
+  let rec lifetimes_since baseline l =
+    if l == baseline then [] else match l with [] -> [] | r :: tl -> r :: lifetimes_since baseline tl
+
   let end_capture stream =
     let open Ctypes in
+    let baseline = match stream.capture_baseline with Some b -> b | None -> [] in
+    stream.capture_baseline <- None;
     let graph = allocate_n hip_graph ~count:1 in
     check "hip_stream_end_capture" @@ Hip.hip_stream_end_capture stream.stream graph;
-    let result = Graph { graph = !@graph; destroyed = Atomic.make false } in
+    let result =
+      Graph
+        {
+          graph = !@graph;
+          destroyed = Atomic.make false;
+          captured_lifetimes = lifetimes_since baseline stream.args_lifetimes;
+        }
+    in
     Gc.finalise destroy result;
     result
 
-  let exec_destroy (Exec { exec; destroyed }) =
+  let exec_destroy (Exec { exec; destroyed; captured_lifetimes = _ }) =
     if Atomic.compare_and_set destroyed false true then
       check "hip_graph_exec_destroy" @@ Hip.hip_graph_exec_destroy exec
 
-  let instantiate (Graph { graph; destroyed }) =
+  let instantiate (Graph { graph; destroyed; captured_lifetimes }) =
     check_freed ~func:"Graph.instantiate" [ ("graph", destroyed) ];
     let open Ctypes in
     let exec = allocate_n hip_graph_exec ~count:1 in
     check "hip_graph_instantiate_with_flags"
     @@ Hip.hip_graph_instantiate_with_flags exec graph Unsigned.ULLong.zero;
-    let result = Exec { exec = !@exec; destroyed = Atomic.make false } in
+    let result = Exec { exec = !@exec; destroyed = Atomic.make false; captured_lifetimes } in
     Gc.finalise exec_destroy result;
     result
 
-  let launch (Exec { exec; destroyed }) stream =
+  let launch (Exec { exec; destroyed; captured_lifetimes = _ } as exec_value) stream =
     check_freed ~func:"Graph.launch" [ ("exec", destroyed) ];
-    check "hip_graph_launch" @@ Hip.hip_graph_launch exec stream.stream
+    check "hip_graph_launch" @@ Hip.hip_graph_launch exec stream.stream;
+    (* Retaining [exec_value] until the stream synchronizes (mirroring [Stream.launch_kernel]'s
+       argument retention) keeps the GC finalizer from destroying the executable graph — and,
+       through it, the captured operations' resources — while the launch is still pending. *)
+    stream.args_lifetimes <- Remember exec_value :: stream.args_lifetimes
 end
