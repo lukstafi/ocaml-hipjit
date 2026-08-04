@@ -545,3 +545,47 @@ module Delimited_event : sig
 
   val is_released : t -> bool
 end
+
+(** HIP graphs: capture a sequence of stream operations once, then replay it with a single launch
+    call. Mirrors the CUDA graph API (cudajit's [Cuda.Graph]). *)
+module Graph : sig
+  type t
+  (** A captured graph template ([hipGraph_t]), not yet executable. *)
+
+  type exec
+  (** An instantiated, executable graph ([hipGraphExec_t]). *)
+
+  val sexp_of_t : t -> Sexplib0.Sexp.t
+  val sexp_of_exec : exec -> Sexplib0.Sexp.t
+
+  type capture_mode = GLOBAL | THREAD_LOCAL | RELAXED
+  (** [hipStreamCaptureMode]. [GLOBAL] (the HIP default) invalidates the capture on potentially
+      unsafe API calls from any thread; [THREAD_LOCAL] restricts that to the capturing thread;
+      [RELAXED] imposes no cross-thread restrictions. *)
+
+  val sexp_of_capture_mode : capture_mode -> Sexplib0.Sexp.t
+
+  val begin_capture : ?mode:capture_mode -> Stream.t -> unit
+  (** Starts capturing work submitted to the (non-default) stream instead of executing it. [mode]
+      defaults to [GLOBAL]. *)
+
+  val end_capture : Stream.t -> t
+  (** Ends the capture begun by {!begin_capture} and returns the captured graph. Raises
+      [Hip_error] if the capture was invalidated. The graph value is finalized using
+      [hipGraphDestroy]; it can also be released eagerly with {!destroy}. *)
+
+  val instantiate : t -> exec
+  (** Creates an executable graph from a captured graph; the template can be destroyed afterwards.
+      The exec value is finalized using [hipGraphExecDestroy]; it can also be released eagerly with
+      {!exec_destroy}, but only once no launch of it is pending (synchronize the stream first). *)
+
+  val launch : exec -> Stream.t -> unit
+  (** Enqueues the whole captured work sequence on the stream, as one API call. *)
+
+  val destroy : t -> unit
+  (** Eagerly destroys the graph template. Idempotent; the finalizer covers the non-eager case. *)
+
+  val exec_destroy : exec -> unit
+  (** Eagerly destroys the executable graph. Idempotent; the finalizer covers the non-eager case.
+  *)
+end

@@ -208,4 +208,24 @@ module Functions (F : Ctypes.FOREIGN) = struct
 
   let hip_event_elapsed_time =
     F.foreign "hipEventElapsedTime" F.(ptr float @-> hip_event @-> hip_event @-> returning E.hip_result)
+
+  (* Graphs: capture work submitted to a (non-default) stream, then replay it as one call. *)
+  let hip_stream_begin_capture =
+    F.foreign "hipStreamBeginCapture"
+      F.(hip_stream @-> E.hip_stream_capture_mode @-> returning E.hip_result)
+
+  let hip_stream_end_capture =
+    F.foreign "hipStreamEndCapture" F.(hip_stream @-> ptr hip_graph @-> returning E.hip_result)
+
+  let hip_graph_destroy = F.foreign "hipGraphDestroy" F.(hip_graph @-> returning E.hip_result)
+
+  let hip_graph_instantiate_with_flags =
+    F.foreign "hipGraphInstantiateWithFlags"
+      F.(ptr hip_graph_exec @-> hip_graph @-> ullong @-> returning E.hip_result)
+
+  let hip_graph_exec_destroy =
+    F.foreign "hipGraphExecDestroy" F.(hip_graph_exec @-> returning E.hip_result)
+
+  let hip_graph_launch =
+    F.foreign "hipGraphLaunch" F.(hip_graph_exec @-> hip_stream @-> returning E.hip_result)
 end

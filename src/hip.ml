@@ -1083,3 +1083,72 @@ module Delimited_event = struct
   let wait stream event = if not event.is_released then Event.wait stream event.event
   let is_released event = event.is_released
 end
+
+module Graph = struct
+  type t = Graph of { graph : hip_graph; destroyed : atomic_bool }
+  type exec = Exec of { exec : hip_graph_exec; destroyed : atomic_bool }
+
+  let sexp_of_hip_graph (graph : hip_graph) = sexp_of_voidp @@ Ctypes.to_voidp graph
+  let sexp_of_hip_graph_exec (exec : hip_graph_exec) = sexp_of_voidp @@ Ctypes.to_voidp exec
+
+  let sexp_of_t (Graph { graph; destroyed }) =
+    Sexplib0.Sexp.List
+      [
+        Sexplib0.Sexp.List [ str_atom "graph"; sexp_of_hip_graph graph ];
+        Sexplib0.Sexp.List [ str_atom "destroyed"; sexp_of_atomic_bool destroyed ];
+      ]
+
+  let sexp_of_exec (Exec { exec; destroyed }) =
+    Sexplib0.Sexp.List
+      [
+        Sexplib0.Sexp.List [ str_atom "exec"; sexp_of_hip_graph_exec exec ];
+        Sexplib0.Sexp.List [ str_atom "destroyed"; sexp_of_atomic_bool destroyed ];
+      ]
+
+  type capture_mode = GLOBAL | THREAD_LOCAL | RELAXED
+
+  let sexp_of_capture_mode = function
+    | GLOBAL -> str_atom "GLOBAL"
+    | THREAD_LOCAL -> str_atom "THREAD_LOCAL"
+    | RELAXED -> str_atom "RELAXED"
+
+  let hip_of_capture_mode = function
+    | GLOBAL -> HIP_STREAM_CAPTURE_MODE_GLOBAL
+    | THREAD_LOCAL -> HIP_STREAM_CAPTURE_MODE_THREAD_LOCAL
+    | RELAXED -> HIP_STREAM_CAPTURE_MODE_RELAXED
+
+  let begin_capture ?(mode = GLOBAL) stream =
+    check "hip_stream_begin_capture"
+    @@ Hip.hip_stream_begin_capture stream.stream (hip_of_capture_mode mode)
+
+  (* Idempotent, because destroys are both part of the public API and GC finalizers. *)
+  let destroy (Graph { graph; destroyed }) =
+    if Atomic.compare_and_set destroyed false true then
+      check "hip_graph_destroy" @@ Hip.hip_graph_destroy graph
+
+  let end_capture stream =
+    let open Ctypes in
+    let graph = allocate_n hip_graph ~count:1 in
+    check "hip_stream_end_capture" @@ Hip.hip_stream_end_capture stream.stream graph;
+    let result = Graph { graph = !@graph; destroyed = Atomic.make false } in
+    Gc.finalise destroy result;
+    result
+
+  let exec_destroy (Exec { exec; destroyed }) =
+    if Atomic.compare_and_set destroyed false true then
+      check "hip_graph_exec_destroy" @@ Hip.hip_graph_exec_destroy exec
+
+  let instantiate (Graph { graph; destroyed }) =
+    check_freed ~func:"Graph.instantiate" [ ("graph", destroyed) ];
+    let open Ctypes in
+    let exec = allocate_n hip_graph_exec ~count:1 in
+    check "hip_graph_instantiate_with_flags"
+    @@ Hip.hip_graph_instantiate_with_flags exec graph Unsigned.ULLong.zero;
+    let result = Exec { exec = !@exec; destroyed = Atomic.make false } in
+    Gc.finalise exec_destroy result;
+    result
+
+  let launch (Exec { exec; destroyed }) stream =
+    check_freed ~func:"Graph.launch" [ ("exec", destroyed) ];
+    check "hip_graph_launch" @@ Hip.hip_graph_launch exec stream.stream
+end

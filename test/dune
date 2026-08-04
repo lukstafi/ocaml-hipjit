@@ -48,3 +48,44 @@
   (<> %{env:HIPJIT_NO_GPU=false} true))
  (action
   (diff saxpy.expected saxpy.actual)))
+
+(executable
+ (name test_graphs)
+ (modules test_graphs)
+ (enabled_if
+  (<> %{env:HIPJIT_NO_GPU=false} true))
+ (libraries hip hiprtc))
+
+(rule
+ (enabled_if
+  (and
+   (= %{os_type} Win32)
+   (<> %{env:HIPJIT_NO_GPU=false} true)))
+ (action
+  (setenv
+   PATH
+   "%{read:../src/hip-path.txt}/bin;%{env:PATH=}"
+   (with-stdout-to
+    test_graphs.actual
+    (pipe-stdout
+     (run ./test_graphs.exe)
+     (run ./filter_output.exe))))))
+
+(rule
+ (enabled_if
+  (and
+   (<> %{os_type} Win32)
+   (<> %{env:HIPJIT_NO_GPU=false} true)))
+ (action
+  (with-stdout-to
+   test_graphs.actual
+   (pipe-stdout
+    (run ./test_graphs.exe)
+    (run ./filter_output.exe)))))
+
+(rule
+ (alias runtest)
+ (enabled_if
+  (<> %{env:HIPJIT_NO_GPU=false} true))
+ (action
+  (diff test_graphs.expected test_graphs.actual)))
