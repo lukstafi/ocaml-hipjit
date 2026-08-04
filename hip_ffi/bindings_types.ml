@@ -29,6 +29,16 @@ type hip_event = hip_event_t structure ptr
 
 let hip_event : hip_event typ = typedef (ptr @@ structure "ihipEvent_t") "hipEvent_t"
 
+type hip_graph_t
+type hip_graph = hip_graph_t structure ptr
+
+let hip_graph : hip_graph typ = typedef (ptr @@ structure "ihipGraph") "hipGraph_t"
+
+type hip_graph_exec_t
+type hip_graph_exec = hip_graph_exec_t structure ptr
+
+let hip_graph_exec : hip_graph_exec typ = typedef (ptr @@ structure "hipGraphExec") "hipGraphExec_t"
+
 (* On the AMD platform [hipDeviceptr_t] is [void*] (unlike CUDA's integer [CUdeviceptr]). *)
 let hip_deviceptr : unit ptr typ = typedef (ptr void) "hipDeviceptr_t"
 
@@ -265,6 +275,12 @@ let sexp_of_hip_limit = function
   | HIP_LIMIT_STACK_SIZE -> str_atom "HIP_LIMIT_STACK_SIZE"
   | HIP_LIMIT_PRINTF_FIFO_SIZE -> str_atom "HIP_LIMIT_PRINTF_FIFO_SIZE"
   | HIP_LIMIT_MALLOC_HEAP_SIZE -> str_atom "HIP_LIMIT_MALLOC_HEAP_SIZE"
+
+type hip_stream_capture_mode =
+  | HIP_STREAM_CAPTURE_MODE_GLOBAL
+  | HIP_STREAM_CAPTURE_MODE_THREAD_LOCAL
+  | HIP_STREAM_CAPTURE_MODE_RELAXED
+  | HIP_STREAM_CAPTURE_MODE_UNCATEGORIZED of int64
 
 module Types (T : Ctypes.TYPE) = struct
   let hip_device_t = T.typedef T.int "hipDevice_t"
@@ -632,4 +648,21 @@ module Types (T : Ctypes.TYPE) = struct
   let prop_is_large_bar = T.field hip_device_prop "isLargeBar" T.int
   let prop_asic_revision = T.field hip_device_prop "asicRevision" T.int
   let () = T.seal hip_device_prop
+
+  let hip_stream_capture_mode_global = T.constant "hipStreamCaptureModeGlobal" T.int64_t
+
+  let hip_stream_capture_mode_thread_local =
+    T.constant "hipStreamCaptureModeThreadLocal" T.int64_t
+
+  let hip_stream_capture_mode_relaxed = T.constant "hipStreamCaptureModeRelaxed" T.int64_t
+
+  let hip_stream_capture_mode =
+    T.enum ~typedef:true
+      ~unexpected:(fun error_code -> HIP_STREAM_CAPTURE_MODE_UNCATEGORIZED error_code)
+      "hipStreamCaptureMode"
+      [
+        (HIP_STREAM_CAPTURE_MODE_GLOBAL, hip_stream_capture_mode_global);
+        (HIP_STREAM_CAPTURE_MODE_THREAD_LOCAL, hip_stream_capture_mode_thread_local);
+        (HIP_STREAM_CAPTURE_MODE_RELAXED, hip_stream_capture_mode_relaxed);
+      ]
 end
