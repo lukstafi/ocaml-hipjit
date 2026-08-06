@@ -145,6 +145,38 @@ extern "C" __global__ void big_scratch(float *out, int seed) {
     (Hip.Module.get_function_attribute big_scratch
        Hip.Module.HIP_FUNC_ATTRIBUTE_MAX_THREADS_PER_BLOCK
     > 0);
+  (* Occupancy: how many blocks of the launch geometry fit on one compute unit, and what block
+     size maximizes occupancy for the kernel. *)
+  let blocks_per_cu =
+    Hip.Module.occupancy_max_active_blocks_per_multiprocessor saxpy ~block_size:block_dim_x
+  in
+  Printf.printf "saxpy occupancy is positive: %b\n%!" (blocks_per_cu > 0);
+  Printf.printf "saxpy occupancy fits the compute unit: %b\n%!"
+    (blocks_per_cu * block_dim_x <= attrs.Hip.Device.max_threads_per_multiprocessor);
+  (* Demanding the whole shared-memory budget per block cannot raise occupancy. *)
+  let smem_limited =
+    Hip.Module.occupancy_max_active_blocks_per_multiprocessor saxpy ~block_size:block_dim_x
+      ~shared_mem_bytes:attrs.Hip.Device.shared_mem_per_block
+  in
+  Printf.printf "shared memory pressure does not raise occupancy: %b\n%!"
+    (smem_limited >= 0 && smem_limited <= blocks_per_cu);
+  (* The AMD runtime accepts the non-default occupancy flag and ignores it: the query must return
+     an answer rather than raise. *)
+  let with_flag =
+    Hip.Module.occupancy_max_active_blocks_per_multiprocessor saxpy ~disable_caching_override:true
+      ~block_size:block_dim_x
+  in
+  Printf.printf "occupancy query accepts the caching-override flag: %b\n%!"
+    (with_flag = blocks_per_cu);
+  let min_grid_size, best_block_size = Hip.Module.occupancy_max_potential_block_size saxpy in
+  Printf.printf "potential block size is launchable: %b\n%!"
+    (best_block_size > 0 && best_block_size <= attrs.Hip.Device.max_threads_per_block);
+  Printf.printf "potential grid size is positive: %b\n%!" (min_grid_size > 0);
+  let _, capped_block_size =
+    Hip.Module.occupancy_max_potential_block_size saxpy ~block_size_limit:64
+  in
+  Printf.printf "block size limit respected: %b\n%!"
+    (capped_block_size > 0 && capped_block_size <= 64);
   Hip.Deviceptr.mem_free dx;
   Hip.Deviceptr.mem_free dy;
   Hip.Deviceptr.mem_free dout;

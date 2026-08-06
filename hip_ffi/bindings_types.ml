@@ -587,6 +587,12 @@ module Types (T : Ctypes.TYPE) = struct
   let hip_event_disable_timing = T.constant "hipEventDisableTiming" T.int64_t
   let hip_event_interprocess = T.constant "hipEventInterprocess" T.int64_t
 
+  (* Occupancy flags (macros). *)
+  let hip_occupancy_default = T.constant "hipOccupancyDefault" T.int64_t
+
+  let hip_occupancy_disable_caching_override =
+    T.constant "hipOccupancyDisableCachingOverride" T.int64_t
+
   (* Partial binding of hipDeviceProp_t (macro-versioned to hipDeviceProp_tR0600); field offsets
      and struct size are computed from the header by the ctypes stub generator, so fields can be
      bound selectively. *)

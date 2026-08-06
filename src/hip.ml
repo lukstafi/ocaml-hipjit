@@ -778,11 +778,48 @@ module Module = struct
 
   let sexp_of_function_attribute = sexp_of_hip_function_attribute
 
+  (* These queries pass [func.func] to HIP, so the enclosing record -- and through it the
+     [owning_module] whose finalizer unloads the module -- must stay reachable until the call
+     returns; [Sys.opaque_identity] pins it, as the [memcpy_*_impl] helpers do for device
+     pointers. [launch_kernel] gets the same guarantee from its [args_lifetimes] retention. *)
+  let keep_func_alive (func : func) = ignore (Sys.opaque_identity func : func)
+
   let get_function_attribute func attribute =
     let open Ctypes in
     let value = allocate int 0 in
     check "hip_func_get_attribute" @@ Hip.hip_func_get_attribute value attribute func.func;
+    keep_func_alive func;
     !@value
+
+  let occupancy_max_active_blocks_per_multiprocessor ?(shared_mem_bytes = 0)
+      ?(disable_caching_override = false) func ~block_size =
+    let open Ctypes in
+    let num_blocks = allocate int 0 in
+    let shared_mem_bytes = Unsigned.Size_t.of_int shared_mem_bytes in
+    (* Only reach for the flags variant when a non-default flag is actually requested, so the
+       common path stays on the entry point AMD documents as fully supported. *)
+    (if disable_caching_override then
+       check "hip_module_occupancy_max_active_blocks_per_multiprocessor_with_flags"
+       @@ Hip.hip_module_occupancy_max_active_blocks_per_multiprocessor_with_flags num_blocks
+            func.func block_size shared_mem_bytes
+       @@ Unsigned.UInt.of_int64 Hip_ffi.Types_generated.hip_occupancy_disable_caching_override
+     else
+       check "hip_module_occupancy_max_active_blocks_per_multiprocessor"
+       @@ Hip.hip_module_occupancy_max_active_blocks_per_multiprocessor num_blocks func.func
+            block_size shared_mem_bytes);
+    keep_func_alive func;
+    !@num_blocks
+
+  let occupancy_max_potential_block_size ?(shared_mem_bytes = 0) ?(block_size_limit = 0) func =
+    let open Ctypes in
+    let min_grid_size = allocate int 0 in
+    let block_size = allocate int 0 in
+    check "hip_module_occupancy_max_potential_block_size"
+    @@ Hip.hip_module_occupancy_max_potential_block_size min_grid_size block_size func.func
+         (Unsigned.Size_t.of_int shared_mem_bytes)
+         block_size_limit;
+    keep_func_alive func;
+    (!@min_grid_size, !@block_size)
 
   let get_global module_ ~name =
     let open Ctypes in
