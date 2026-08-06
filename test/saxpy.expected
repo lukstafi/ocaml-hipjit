@@ -19,6 +19,7 @@ big_scratch max threads per block is positive: true
 saxpy occupancy is positive: true
 saxpy occupancy fits the compute unit: true
 shared memory pressure does not raise occupancy: true
+occupancy query accepts the caching-override flag: true
 potential block size is launchable: true
 potential grid size is positive: true
 block size limit respected: true

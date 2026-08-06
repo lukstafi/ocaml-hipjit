@@ -160,6 +160,14 @@ extern "C" __global__ void big_scratch(float *out, int seed) {
   in
   Printf.printf "shared memory pressure does not raise occupancy: %b\n%!"
     (smem_limited >= 0 && smem_limited <= blocks_per_cu);
+  (* The AMD runtime accepts the non-default occupancy flag and ignores it: the query must return
+     an answer rather than raise. *)
+  let with_flag =
+    Hip.Module.occupancy_max_active_blocks_per_multiprocessor saxpy ~disable_caching_override:true
+      ~block_size:block_dim_x
+  in
+  Printf.printf "occupancy query accepts the caching-override flag: %b\n%!"
+    (with_flag = blocks_per_cu);
   let min_grid_size, best_block_size = Hip.Module.occupancy_max_potential_block_size saxpy in
   Printf.printf "potential block size is launchable: %b\n%!"
     (best_block_size > 0 && best_block_size <= attrs.Hip.Device.max_threads_per_block);

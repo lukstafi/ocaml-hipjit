@@ -373,7 +373,10 @@ module Module : sig
       [shared_mem_bytes] is the dynamic shared memory per block the kernel would be launched with
       (default [0]), same quantity as {!Stream.launch_kernel}'s [~shared_mem_bytes].
       [disable_caching_override] (default [false]) switches to the [...WithFlags] entry point with
-      [hipOccupancyDisableCachingOverride]; AMD documents only the default flag as supported. *)
+      [hipOccupancyDisableCachingOverride]. The AMD runtime accepts the flag but currently ignores
+      it (the query returns the same answer as the default), so it is only worth passing for
+      source compatibility with CUDA code that sets
+      [CU_OCCUPANCY_DISABLE_CACHING_OVERRIDE]. *)
 
   val occupancy_max_potential_block_size :
     ?shared_mem_bytes:int -> ?block_size_limit:int -> func -> int * int
