@@ -361,6 +361,30 @@ module Module : sig
       point an over-budget kernel aborts the queue rather than failing gracefully. Querying it
       after linking lets a caller decline such a kernel before it is ever launched. *)
 
+  val occupancy_max_active_blocks_per_multiprocessor :
+    ?shared_mem_bytes:int -> ?disable_caching_override:bool -> func -> block_size:int -> int
+  (** [hipModuleOccupancyMaxActiveBlocksPerMultiprocessor], the counterpart of CUDA's
+      [cuOccupancyMaxActiveBlocksPerMultiprocessor]: how many blocks of [block_size] work-items can
+      be resident on one compute unit at once, given the kernel's register and shared-memory
+      demands. Multiply by the device's [multiprocessor_count] ({!Device.get_attributes}) to size a
+      persistent-block grid, or compare against the device's per-CU work-item ceiling for an
+      occupancy ratio.
+
+      [shared_mem_bytes] is the dynamic shared memory per block the kernel would be launched with
+      (default [0]), same quantity as {!Stream.launch_kernel}'s [~shared_mem_bytes].
+      [disable_caching_override] (default [false]) switches to the [...WithFlags] entry point with
+      [hipOccupancyDisableCachingOverride]; AMD documents only the default flag as supported. *)
+
+  val occupancy_max_potential_block_size :
+    ?shared_mem_bytes:int -> ?block_size_limit:int -> func -> int * int
+  (** [hipModuleOccupancyMaxPotentialBlockSize], the counterpart of CUDA's
+      [cuOccupancyMaxPotentialBlockSize]: returns [(min_grid_size, block_size)], a block size that
+      achieves the maximum potential occupancy for the kernel, and the minimum grid size needed to
+      fill the device with blocks of that size.
+
+      [shared_mem_bytes] is the dynamic shared memory per block (default [0]); [block_size_limit]
+      caps the block size, with [0] (the default) meaning no limit beyond the kernel's own. *)
+
   val get_global : t -> name:string -> Deviceptr.t * Unsigned.size_t
   (** Retrieves the device pointer and size of the [__device__] global variable with the given
       name. The result does not own its memory (freeing it is a no-op for the module's lifetime;

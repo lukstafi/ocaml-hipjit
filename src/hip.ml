@@ -784,6 +784,34 @@ module Module = struct
     check "hip_func_get_attribute" @@ Hip.hip_func_get_attribute value attribute func.func;
     !@value
 
+  let occupancy_max_active_blocks_per_multiprocessor ?(shared_mem_bytes = 0)
+      ?(disable_caching_override = false) func ~block_size =
+    let open Ctypes in
+    let num_blocks = allocate int 0 in
+    let shared_mem_bytes = Unsigned.Size_t.of_int shared_mem_bytes in
+    (* The plain entry point is the one AMD documents as fully supported; only reach for the
+       flags variant when a non-default flag is actually requested. *)
+    (if disable_caching_override then
+       check "hip_module_occupancy_max_active_blocks_per_multiprocessor_with_flags"
+       @@ Hip.hip_module_occupancy_max_active_blocks_per_multiprocessor_with_flags num_blocks
+            func.func block_size shared_mem_bytes
+       @@ Unsigned.UInt.of_int64 Hip_ffi.Types_generated.hip_occupancy_disable_caching_override
+     else
+       check "hip_module_occupancy_max_active_blocks_per_multiprocessor"
+       @@ Hip.hip_module_occupancy_max_active_blocks_per_multiprocessor num_blocks func.func
+            block_size shared_mem_bytes);
+    !@num_blocks
+
+  let occupancy_max_potential_block_size ?(shared_mem_bytes = 0) ?(block_size_limit = 0) func =
+    let open Ctypes in
+    let min_grid_size = allocate int 0 in
+    let block_size = allocate int 0 in
+    check "hip_module_occupancy_max_potential_block_size"
+    @@ Hip.hip_module_occupancy_max_potential_block_size min_grid_size block_size func.func
+         (Unsigned.Size_t.of_int shared_mem_bytes)
+         block_size_limit;
+    (!@min_grid_size, !@block_size)
+
   let get_global module_ ~name =
     let open Ctypes in
     let devptr = allocate_n hip_deviceptr ~count:1 in

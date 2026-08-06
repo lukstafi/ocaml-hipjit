@@ -6,8 +6,11 @@ OCaml bindings for AMD's HIP API: the GPU runtime (`amdhip64`) and the runtime c
 against `Cuda` / `Nvrtc` ports nearly 1:1 to `Hip` / `Hiprtc`.
 
 The bindings cover devices, (primary) contexts, streams, events and delimited events, device
-memory with sync/async copies and memsets, module loading, kernel launches, and runtime
-compilation of HIP C++ to GPU code objects.
+memory with sync/async copies and memsets, module loading, kernel launches, per-kernel attribute
+and occupancy queries, graph capture and replay, and runtime compilation of HIP C++ to GPU code
+objects.
+
+See [CHANGES.md](CHANGES.md) for the release history.
 
 ## Structure
 

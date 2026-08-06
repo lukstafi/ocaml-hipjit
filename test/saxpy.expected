@@ -16,5 +16,11 @@ saxpy private segment is small: true
 saxpy uses a positive number of registers: true
 big_scratch reports its private segment: true
 big_scratch max threads per block is positive: true
+saxpy occupancy is positive: true
+saxpy occupancy fits the compute unit: true
+shared memory pressure does not raise occupancy: true
+potential block size is launchable: true
+potential grid size is positive: true
+block size limit respected: true
 use after free detected: true
 OK

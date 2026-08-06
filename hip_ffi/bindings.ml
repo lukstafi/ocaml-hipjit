@@ -170,6 +170,22 @@ module Functions (F : Ctypes.FOREIGN) = struct
       F.(hip_function @-> uint @-> uint @-> uint @-> uint @-> uint @-> uint @-> uint @-> hip_stream
          @-> ptr (ptr void) @-> ptr (ptr void) @-> returning E.hip_result)
 
+  (* Occupancy. The [hipModuleOccupancy*] entry points take a [hipFunction_t], i.e. they are the
+     counterparts of the CUDA driver API's [cuOccupancy*]; the [hipOccupancy*] ones take a host
+     function pointer registered by the HIP compiler, which does not apply to hiprtc-compiled
+     modules. *)
+  let hip_module_occupancy_max_active_blocks_per_multiprocessor =
+    F.foreign "hipModuleOccupancyMaxActiveBlocksPerMultiprocessor"
+      F.(ptr int @-> hip_function @-> int @-> size_t @-> returning E.hip_result)
+
+  let hip_module_occupancy_max_active_blocks_per_multiprocessor_with_flags =
+    F.foreign "hipModuleOccupancyMaxActiveBlocksPerMultiprocessorWithFlags"
+      F.(ptr int @-> hip_function @-> int @-> size_t @-> uint @-> returning E.hip_result)
+
+  let hip_module_occupancy_max_potential_block_size =
+    F.foreign "hipModuleOccupancyMaxPotentialBlockSize"
+      F.(ptr int @-> ptr int @-> hip_function @-> size_t @-> int @-> returning E.hip_result)
+
   (* Streams. *)
   let hip_stream_create_with_flags =
     F.foreign "hipStreamCreateWithFlags" F.(ptr hip_stream @-> uint @-> returning E.hip_result)
