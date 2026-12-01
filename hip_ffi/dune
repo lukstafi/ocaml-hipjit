@@ -1,10 +1,13 @@
+; On Unix, also embed the SDK's lib directory as a run path: AMD's own packages install under
+; /opt/rocm/lib without registering it with the dynamic loader, so without it every executable
+; linking hipjit needs LD_LIBRARY_PATH. Harmless for a distribution install under /usr.
 (rule
  (enabled_if
   (<> %{os_type} Win32))
  (action
   (with-stdout-to
    hip-lib.txt
-   (echo "-lamdhip64"))))
+   (echo "-lamdhip64\n-Wl,-rpath,%{env:HIP_PATH=/opt/rocm}/lib\n"))))
 
 (rule
  (enabled_if
@@ -34,14 +37,14 @@
      -Wno-deprecated-declarations
      -D__HIP_PLATFORM_AMD__
      -I
-     %{read:../src/hip-path.txt}/include)
+     %{env:HIP_PATH=/opt/rocm}/include)
     (c_library_flags
      :standard
-     %{read:hip-lib.txt}
+     %{read-lines:hip-lib.txt}
      -L
-     %{read:../src/hip-path.txt}/lib
+     %{env:HIP_PATH=/opt/rocm}/lib
      -L
-     %{read:../src/hip-path.txt}/lib64)))
+     %{env:HIP_PATH=/opt/rocm}/lib64)))
   (headers
    (include "hip/hip_runtime_api.h"))
   (type_description

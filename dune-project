@@ -4,7 +4,7 @@
 
 (name hipjit)
 
-(version 0.2.0)
+(version 0.3.0)
 
 (generate_opam_files true)
 
@@ -34,6 +34,7 @@
    (>= 0.14.0))
   ctypes-foreign
   sexplib0
+  conf-hip
   (odoc :with-doc))
  (tags
   (hip rocm jit hiprtc gpu amd)))

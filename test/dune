@@ -12,8 +12,9 @@
  (modules filter_output))
 
 ; On Windows, the HIP runtime and hiprtc DLLs live in the HIP SDK's bin
-; directory, which is not necessarily on PATH. The filter drops the banner
-; line that amdhip64_*.dll prints to stdout when it loads.
+; directory, which is not necessarily on PATH. HIP_PATH (the no-spaces junction)
+; is exported by the conf-hip opam package. The filter drops the banner line that
+; amdhip64_*.dll prints to stdout when it loads.
 
 (rule
  (enabled_if
@@ -23,7 +24,7 @@
  (action
   (setenv
    PATH
-   "%{read:../src/hip-path.txt}/bin;%{env:PATH=}"
+   "%{env:HIP_PATH=/opt/rocm}/bin;%{env:PATH=}"
    (with-stdout-to
     saxpy.actual
     (pipe-stdout
@@ -64,7 +65,7 @@
  (action
   (setenv
    PATH
-   "%{read:../src/hip-path.txt}/bin;%{env:PATH=}"
+   "%{env:HIP_PATH=/opt/rocm}/bin;%{env:PATH=}"
    (with-stdout-to
     test_graphs.actual
     (pipe-stdout
@@ -89,3 +90,44 @@
   (<> %{env:HIPJIT_NO_GPU=false} true))
  (action
   (diff test_graphs.expected test_graphs.actual)))
+
+(executable
+ (name test_provenance)
+ (modules test_provenance)
+ (enabled_if
+  (<> %{env:HIPJIT_NO_GPU=false} true))
+ (libraries hip hiprtc sexplib0))
+
+(rule
+ (enabled_if
+  (and
+   (= %{os_type} Win32)
+   (<> %{env:HIPJIT_NO_GPU=false} true)))
+ (action
+  (setenv
+   PATH
+   "%{env:HIP_PATH=/opt/rocm}/bin;%{env:PATH=}"
+   (with-stdout-to
+    test_provenance.actual
+    (pipe-stdout
+     (run ./test_provenance.exe)
+     (run ./filter_output.exe))))))
+
+(rule
+ (enabled_if
+  (and
+   (<> %{os_type} Win32)
+   (<> %{env:HIPJIT_NO_GPU=false} true)))
+ (action
+  (with-stdout-to
+   test_provenance.actual
+   (pipe-stdout
+    (run ./test_provenance.exe)
+    (run ./filter_output.exe)))))
+
+(rule
+ (alias runtest)
+ (enabled_if
+  (<> %{env:HIPJIT_NO_GPU=false} true))
+ (action
+  (diff test_provenance.expected test_provenance.actual)))

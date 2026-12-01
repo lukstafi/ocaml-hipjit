@@ -3,4 +3,8 @@ compiled code object: non-empty true
 code object is ELF: true
 compilation log: none
 compilation error reported: HIPRTC_ERROR_COMPILATION
+plain compile tracks no includes: true
+tracked includes: user header at its -I path: true
+tracked includes: HIP header hip_fp16.h: true
+tracked includes: all exist, no duplicates: true
 OK

@@ -1,0 +1,204 @@
+name: ci
+
+# No job here has a GPU (and opam's build sandbox would hide one anyway), so every job runs with
+# HIPJIT_NO_GPU=true: the build, plus the device-free tests in test_no_device -- a real hiprtc ->
+# comgr -> LLVM compilation to a code object, compile-error reporting, header tracking, and the
+# provenance queries that need no hipInit. The GPU tests in test/ run by hand on a machine with an
+# AMD GPU (`dune test`).
+#
+# Each job also exercises SDK discovery: the conf-hip-config / conf-hip opam packages resolve the
+# SDK (no HIP_PATH is set), and the build reads the HIP_PATH that conf-hip exports.
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+  workflow_dispatch:
+
+env:
+  HIPJIT_NO_GPU: "true"
+  # The conf packages are submitted to opam-repository together with hipjit 0.3.0; until they are
+  # merged there, they are pinned from the submission branch. Drop the pin steps once they are.
+  CONF_HIP_SOURCE: https://raw.githubusercontent.com/lukstafi/opam-repository/hipjit-0.3.0/packages
+
+jobs:
+  linux-amd:
+    # AMD's own packages, installed under /opt/rocm. Only the runtime (which brings hiprtc and
+    # comgr) is installed through apt; hip-dev's headers are unpacked by hand, since installing it
+    # would pull in the multi-gigabyte rocm-llvm toolchain that nothing here needs.
+    name: Linux, ROCm ${{ matrix.rocm }} (AMD packages), OCaml ${{ matrix.ocaml-compiler }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - rocm: "6.4"
+            ocaml-compiler: "4.13"
+          - rocm: "7.2"
+            ocaml-compiler: "5.4"
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install the HIP runtime and headers from AMD's repository
+        run: |
+          set -eux
+          sudo mkdir -p /etc/apt/keyrings
+          curl -fsSL https://repo.radeon.com/rocm/rocm.gpg.key | gpg --dearmor | sudo tee /etc/apt/keyrings/rocm.gpg > /dev/null
+          echo "deb [arch=amd64 signed-by=/etc/apt/keyrings/rocm.gpg] https://repo.radeon.com/rocm/apt/${{ matrix.rocm }} noble main" \
+            | sudo tee /etc/apt/sources.list.d/rocm.list
+          printf 'Package: *\nPin: release o=repo.radeon.com\nPin-Priority: 600\n' | sudo tee /etc/apt/preferences.d/rocm-pin-600
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends hip-runtime-amd
+          cd "$RUNNER_TEMP"
+          apt-get download hip-dev
+          sudo dpkg-deb -x hip-dev_*.deb /
+          test -f /opt/rocm/include/hip/hip_runtime_api.h
+          test -f /opt/rocm/include/hip/hiprtc.h
+
+      - uses: ocaml/setup-ocaml@v3
+        with:
+          ocaml-compiler: ${{ matrix.ocaml-compiler }}
+
+      - name: Pin conf-hip-config and conf-hip
+        shell: bash
+        run: |
+          set -eux
+          for p in conf-hip-config conf-hip; do
+            mkdir -p "$RUNNER_TEMP/$p"
+            curl -fsSL "$CONF_HIP_SOURCE/$p/$p.1/opam" -o "$RUNNER_TEMP/$p/opam"
+            opam pin add -n -y "$p.1" "$RUNNER_TEMP/$p"
+          done
+
+      - run: opam pin -n -y .
+      - run: opam install -y . --deps-only --with-test
+      - name: Discovered SDK
+        run: |
+          opam var conf-hip-config:hip_path
+          opam var conf-hip-config:hip_preinstalled
+          opam exec -- sh -c 'echo "HIP_PATH=$HIP_PATH"'
+      - run: opam exec -- dune build
+      - run: opam exec -- dune test
+      # Install through opam too, as a user would (runs test_no_device inside opam's build).
+      - run: opam install -y . --with-test
+
+  linux-distro:
+    # A distribution's ROCm under /usr (Ubuntu's libamdhip64-dev), with the distribution's OCaml
+    # and opam: the layout conf-hip-config must find without HIP_PATH, ROCM_PATH or /opt/rocm.
+    name: Linux, Ubuntu 26.04 distribution ROCm
+    runs-on: ubuntu-24.04
+    container: ubuntu:26.04
+    env:
+      OPAMROOTISOK: "1"
+      OPAMYES: "1"
+    steps:
+      - name: Install the distribution's HIP, OCaml and opam
+        run: |
+          set -eux
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            libamdhip64-dev ocaml opam build-essential git ca-certificates curl \
+            pkg-config libffi-dev unzip rsync
+      - uses: actions/checkout@v7
+      - name: Initialize opam on the system compiler
+        run: |
+          set -eux
+          # The checkout belongs to another uid than the container's root: without this, git
+          # refuses the repository ("dubious ownership") and `opam pin .` fails.
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          opam init --bare --disable-sandboxing -n
+          opam switch create default ocaml-system
+      - name: Pin conf-hip-config and conf-hip
+        run: |
+          set -eux
+          for p in conf-hip-config conf-hip; do
+            mkdir -p "/tmp/$p"
+            curl -fsSL "$CONF_HIP_SOURCE/$p/$p.1/opam" -o "/tmp/$p/opam"
+            opam pin add -n "$p.1" "/tmp/$p"
+          done
+      - run: opam pin -n .
+      - run: opam install . --deps-only --with-test
+      - name: Discovered SDK
+        run: |
+          test "$(opam var conf-hip-config:hip_path)" = /usr
+          opam exec -- sh -c 'echo "HIP_PATH=$HIP_PATH"'
+      - run: opam exec -- dune build
+      - run: opam exec -- dune test
+
+  windows:
+    # AMD's TheRock tarball, unpacked (only what hipjit uses: the HIP runtime, hiprtc, comgr and
+    # the device libraries, headers and import libraries) where the HIP SDK installer would put
+    # it, under C:\Program Files\AMD\ROCm. No HIP_PATH is set, so conf-hip-config must find it by
+    # scanning that directory and expose it through its space-free junction.
+    name: Windows, ROCm ${{ matrix.rocm }} (TheRock), OCaml ${{ matrix.ocaml-compiler }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - rocm: "7.14.1"
+            family: gfx1151
+            ocaml-compiler: "5.3"
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Cache the unpacked SDK subset
+        id: sdk-cache
+        uses: actions/cache@v6
+        with:
+          path: C:\Program Files\AMD\ROCm\7.14
+          key: therock-windows-${{ matrix.family }}-${{ matrix.rocm }}-subset-v2
+
+      - name: Download and unpack the SDK subset
+        if: steps.sdk-cache.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          set -eux
+          tarball="therock-dist-windows-${{ matrix.family }}-${{ matrix.rocm }}.tar.gz"
+          # A POSIX path: GNU tar reads "D:\..." as host "D" and a remote archive.
+          archive="$(cygpath -u "$RUNNER_TEMP")/$tarball"
+          curl -fsSL --retry 3 -o "$archive" "https://repo.amd.com/rocm/tarball-multi-arch/$tarball"
+          dest="/c/Program Files/AMD/ROCm/7.14"
+          mkdir -p "$dest"
+          # GNU tar (Git Bash's); '*' must not cross '/', so bin/*.dll stays top-level.
+          # amdhip64_7.dll imports rocm_kpack.dll; the rest import only system / VC++ runtime DLLs.
+          tar --force-local -xzf "$archive" -C "$dest" --wildcards --no-wildcards-match-slash \
+            ./.info ./include './bin/amdhip64_*.dll' ./bin/rocm_kpack.dll './bin/amd_comgr*' './bin/hiprtc*.dll' \
+            ./lib/amdhip64.lib ./lib/hiprtc.lib ./lib/llvm/amdgcn
+          rm "$archive"
+
+      - name: Check the SDK subset
+        shell: bash
+        run: |
+          set -eux
+          dest="/c/Program Files/AMD/ROCm/7.14"
+          ls "$dest/bin" "$dest/lib"
+          test -f "$dest/include/hip/hip_runtime_api.h"
+          test -f "$dest/include/hip/hiprtc.h"
+
+      - uses: ocaml/setup-ocaml@v3
+        with:
+          ocaml-compiler: ${{ matrix.ocaml-compiler }}
+
+      - name: Pin conf-hip-config and conf-hip
+        shell: bash
+        run: |
+          set -eux
+          for p in conf-hip-config conf-hip; do
+            mkdir -p "$RUNNER_TEMP/$p"
+            curl -fsSL "$CONF_HIP_SOURCE/$p/$p.1/opam" -o "$RUNNER_TEMP/$p/opam"
+            opam pin add -n -y "$p.1" "$RUNNER_TEMP/$p"
+          done
+
+      - run: opam pin -n -y .
+      - run: opam install -y . --deps-only --with-test
+      - name: Discovered SDK
+        shell: bash
+        run: |
+          set -eux
+          opam var conf-hip-config:hip_path
+          opam var conf-hip-config:hip_preinstalled
+          test "$(opam var conf-hip-config:hip_preinstalled)" = true
+          opam exec -- sh -c 'echo "HIP_PATH=$HIP_PATH"; echo "PATH=$PATH"'
+      - run: opam exec -- dune build
+      - run: opam exec -- dune test

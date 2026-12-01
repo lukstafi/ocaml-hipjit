@@ -296,6 +296,133 @@ module Device = struct
     }
 end
 
+module Provenance = struct
+  external all_loaded_libraries : unit -> string list = "hipjit_loaded_modules"
+  external windows_display_drivers : unit -> string list = "hipjit_windows_display_drivers"
+
+  type library = { component : string; path : string }
+
+  let sexp_of_library { component; path } =
+    Sexplib0.Sexp.List
+      [
+        Sexplib0.Sexp.List [ Sexplib0.Sexp.Atom "component"; Sexplib0.Sexp.Atom component ];
+        Sexplib0.Sexp.List [ Sexplib0.Sexp.Atom "path"; Sexplib0.Sexp.Atom path ];
+      ]
+
+  (* Basename prefixes (lowercased, without a leading "lib") of the shared objects that make up the
+     HIP stack, in matching order: a more specific prefix must precede a prefix of it. *)
+  let components =
+    [
+      ("amdhip64", "amdhip64");
+      ("hiprtc-builtins", "hiprtc-builtins");
+      ("hiprtc", "hiprtc");
+      ("amd_comgr", "amd_comgr");
+      ("llvm", "llvm");
+      ("clang-cpp", "clang-cpp");
+      ("hsa-runtime64", "hsa-runtime64");
+      ("hsakmt", "hsakmt");
+      ("drm_amdgpu", "drm_amdgpu");
+      ("rocprofiler-register", "rocprofiler-register");
+    ]
+
+  let starts_with ~prefix s =
+    String.length s >= String.length prefix && String.sub s 0 (String.length prefix) = prefix
+
+  let component_of_path path =
+    let base = String.lowercase_ascii (Filename.basename path) in
+    let base =
+      if starts_with ~prefix:"lib" base then String.sub base 3 (String.length base - 3) else base
+    in
+    List.find_map
+      (fun (prefix, component) ->
+        if starts_with ~prefix base then
+          (* Require a separator after the prefix, so e.g. "llvm" does not match "llvmfoo". *)
+          let n = String.length prefix in
+          if String.length base = n then Some component
+          else match base.[n] with '.' | '-' | '_' | '0' .. '9' -> Some component | _ -> None
+        else None)
+      components
+
+  let loaded_libraries () =
+    let seen = Hashtbl.create 16 in
+    List.rev (all_loaded_libraries ())
+    |> List.filter_map (fun path ->
+           match component_of_path path with
+           | Some component when not (Hashtbl.mem seen path) ->
+               Hashtbl.add seen path ();
+               Some { component; path }
+           | _ -> None)
+    |> List.sort (fun a b -> compare (a.component, a.path) (b.component, b.path))
+
+  (* Reads a whole file; [None] on any error. Avoids [In_channel] (OCaml >= 4.14). Reads in chunks
+     until end of file rather than trusting the reported length, which sysfs files misreport. *)
+  let read_file file =
+    match open_in_bin file with
+    | exception Sys_error _ -> None
+    | ic ->
+        Fun.protect
+          ~finally:(fun () -> close_in_noerr ic)
+          (fun () ->
+            let buf = Buffer.create 256 and chunk = Bytes.create 4096 in
+            let rec go () =
+              match input ic chunk 0 (Bytes.length chunk) with
+              | 0 -> ()
+              | n ->
+                  Buffer.add_subbytes buf chunk 0 n;
+                  go ()
+            in
+            match go () with exception Sys_error _ -> None | () -> Some (Buffer.contents buf))
+
+  let read_trimmed file =
+    match read_file file with
+    | None -> None
+    | Some s -> ( match String.trim s with "" -> None | s -> Some s)
+
+  let entry key file = Option.map (fun v -> (key, v)) (read_trimmed file)
+
+  let driver () =
+    if Sys.win32 then
+      let rec group acc = function
+        | value :: field :: subkey :: rest ->
+            group (("display/" ^ subkey ^ "/" ^ field, value) :: acc) rest
+        | _ -> acc
+      in
+      (* The stub returns triples in reverse order: value, field, subkey. *)
+      List.sort compare (group [] (windows_display_drivers ()))
+    else
+      List.filter_map Fun.id
+        [
+          entry "kernel_release" "/proc/sys/kernel/osrelease";
+          entry "kernel_version" "/proc/sys/kernel/version";
+          entry "amdgpu_version" "/sys/module/amdgpu/version";
+          entry "amdgpu_srcversion" "/sys/module/amdgpu/srcversion";
+        ]
+
+  let pci_sysfs_dir device =
+    match Device.get_attributes device with
+    | exception Hip_error _ -> None
+    | a ->
+        Some
+          (Printf.sprintf "/sys/bus/pci/devices/%04x:%02x:%02x.0" a.pci_domain_id a.pci_bus_id
+             a.pci_device_id)
+
+  let device_firmware device =
+    match if Sys.win32 then None else pci_sysfs_dir device with
+    | None -> []
+    | Some dir ->
+      let fw_dir = Filename.concat dir "fw_version" in
+      let fw_entries =
+        match Sys.readdir fw_dir with
+        | exception Sys_error _ -> []
+        | names ->
+            Array.sort compare names;
+            Array.to_list names
+            |> List.filter_map (fun name -> entry ("fw_version/" ^ name) (Filename.concat fw_dir name))
+      in
+      List.filter_map Fun.id [ entry "vbios_version" (Filename.concat dir "vbios_version") ]
+      @ fw_entries
+end
+
 let sexp_of_voidp ptr =
   Sexplib0.Sexp.Atom
     ("@" ^ Unsigned.UInt64.to_hexstring @@ Unsigned.UInt64.of_int64 @@ Int64.of_nativeint
