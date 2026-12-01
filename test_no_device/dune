@@ -3,6 +3,8 @@
  (modules saxpy_code)
  (libraries hiprtc sexplib0))
 
+; AMD_COMGR_CACHE=0: with comgr's compilation cache on (the default from ROCm 7.2), the compiler
+; reports no include list (see Hiprtc.included_files).
 ; On Windows, the hiprtc DLLs live in the HIP SDK's bin directory, which is not
 ; necessarily on PATH; HIP_PATH (the no-spaces junction to the SDK) is exported by
 ; the conf-hip opam package.
@@ -14,17 +16,23 @@
   (setenv
    PATH
    "%{env:HIP_PATH=/opt/rocm}/bin;%{env:PATH=}"
-   (with-stdout-to
-    saxpy_code.actual
-    (run ./saxpy_code.exe)))))
+   (setenv
+    AMD_COMGR_CACHE
+    0
+    (with-stdout-to
+     saxpy_code.actual
+     (run ./saxpy_code.exe))))))
 
 (rule
  (enabled_if
   (<> %{os_type} Win32))
  (action
-  (with-stdout-to
-   saxpy_code.actual
-   (run ./saxpy_code.exe))))
+  (setenv
+   AMD_COMGR_CACHE
+   0
+   (with-stdout-to
+    saxpy_code.actual
+    (run ./saxpy_code.exe)))))
 
 (rule
  (alias runtest)

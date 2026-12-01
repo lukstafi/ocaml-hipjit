@@ -78,5 +78,11 @@ val included_files : compile_to_code_result -> string list option
     [Hip.Provenance.loaded_libraries].
 
     [None] when the result did not come from {!compile_to_code_with_includes}, or when the
-    dependency file could not be produced or read (e.g. a toolchain that ignores the options).
-    [Some []] means the compilation read no header files from disk. *)
+    compiler's dependency output does not describe the program: it could not be produced or read
+    (e.g. a toolchain that ignores the options), or it does not name the program's own input file.
+    The latter is what comgr's compilation cache causes (enabled by default from ROCm 7.2): the
+    compiler then sees a preprocessed temporary instead of the source, and a cache hit compiles
+    nothing at all. {b Set [AMD_COMGR_CACHE=0] in the environment} (before the process starts, or
+    at least before compiling) for the include list to be available there. hipjit does not change
+    the process environment itself, since other threads may be reading it inside comgr. [Some []]
+    means the compilation read no header files from disk. *)

@@ -125,12 +125,19 @@ let read_file file =
           in
           match go () with exception Sys_error _ -> None | () -> Some (Buffer.contents buf))
 
-let read_included_files deps_file =
+let read_included_files ~name deps_file =
   match read_file deps_file with
   | None -> None
   | Some contents -> (
       match parse_deps_file contents with
       | None -> None
+      | Some files
+        when not
+               (List.exists (fun f -> Filename.basename f = Filename.basename name) files) ->
+          (* The dependencies are not those of the program: with comgr's compilation cache on
+             (ROCm >= 7.2 by default), clang compiles a preprocessed temporary (".hipi") whose
+             dependencies are just itself, or a cache hit compiles nothing at all. *)
+          None
       | Some files ->
           (* Drop comgr's ephemeral working copies (the source itself, and hiprtc's built-in
              headers), which are deleted once compilation finishes; keep the first occurrence of
@@ -221,7 +228,7 @@ let compile ~track_includes ~hip_src ~name ~options ~with_debug =
   let status = Hiprtc_funs.hiprtc_get_code !@prog code in
   if status <> HIPRTC_SUCCESS then error "hiprtc_get_code" status log;
   ignore @@ Hiprtc_funs.hiprtc_destroy_program prog;
-  let included_files = Option.bind deps_file read_included_files in
+  let included_files = Option.bind deps_file (read_included_files ~name) in
   remove_deps_file ();
   { log; code; code_length = count; included_files }
 

@@ -19,6 +19,8 @@
   compilation actually read, as resolved by the compiler itself (through a clang dependency file
   forwarded via comgr), for fingerprinting headers such as rocWMMA's whose contents can change
   without any version number changing. `compile_to_code_result` gains the `included_files` field.
+  With comgr's compilation cache on (the default from ROCm 7.2) the compiler cannot report the
+  list, and `included_files` is `None`: set `AMD_COMGR_CACHE=0` for it.
 
 ### Changed
 

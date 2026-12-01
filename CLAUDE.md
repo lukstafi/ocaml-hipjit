@@ -74,7 +74,11 @@ distro comgr links `libLLVM.so.N` dynamically, so `llvm` is a component. comgr i
 hiprtc on first compile. Included headers come from clang's dependency file
 (`-Xclang -dependency-file <tmp> -Xclang -MT -Xclang <target> -Xclang -sys-header-deps`, forwarded
 through comgr; plain `-MD -MF` is ignored by hiprtc); comgr's ephemeral copies (the source and
-built-in headers in its temp dir) are dropped by an existence check. Contract: never raise; missing
+built-in headers in its temp dir) are dropped by an existence check. With comgr's cache on (default
+from ROCm 7.2) clang compiles a preprocessed `.hipi` temporary, so the dep file names only that (a
+cache hit writes nothing): the result is `None` unless the program's own input file is listed;
+`AMD_COMGR_CACHE=0` restores it (the tests set it). hipjit never mutates the process environment
+(other threads may be in comgr's `getenv`). Contract: never raise; missing
 metadata contributes no entries. `compile_to_code` keeps its all-labeled signature (an optional
 argument there would be unerasable), hence the separate `compile_to_code_with_includes`.
 
