@@ -152,15 +152,16 @@ jobs:
         run: |
           set -eux
           tarball="therock-dist-windows-${{ matrix.family }}-${{ matrix.rocm }}.tar.gz"
-          curl -fsSL --retry 3 -o "$RUNNER_TEMP/$tarball" \
-            "https://repo.amd.com/rocm/tarball-multi-arch/$tarball"
+          # A POSIX path: GNU tar reads "D:\..." as host "D" and a remote archive.
+          archive="$(cygpath -u "$RUNNER_TEMP")/$tarball"
+          curl -fsSL --retry 3 -o "$archive" "https://repo.amd.com/rocm/tarball-multi-arch/$tarball"
           dest="/c/Program Files/AMD/ROCm/7.14"
           mkdir -p "$dest"
           # GNU tar (Git Bash's); '*' must not cross '/', so bin/*.dll stays top-level.
-          tar -xzf "$RUNNER_TEMP/$tarball" -C "$dest" --wildcards --no-wildcards-match-slash \
+          tar --force-local -xzf "$archive" -C "$dest" --wildcards --no-wildcards-match-slash \
             ./.info ./include './bin/amdhip64_*.dll' './bin/amd_comgr*' './bin/hiprtc*.dll' \
             ./lib/amdhip64.lib ./lib/hiprtc.lib ./lib/llvm/amdgcn
-          rm "$RUNNER_TEMP/$tarball"
+          rm "$archive"
 
       - name: Check the SDK subset
         shell: bash
