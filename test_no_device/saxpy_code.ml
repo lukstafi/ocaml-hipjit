@@ -40,32 +40,48 @@ let () =
      directory has a space in its name to exercise the dependency-file unescaping. *)
   Printf.printf "plain compile tracks no includes: %b\n%!"
     (Hiprtc.included_files code = None);
-  let dir = Filename.concat (Filename.get_temp_dir_name ()) "hipjit include test" in
-  (try Sys.mkdir dir 0o755 with Sys_error _ -> ());
+  (* A fresh directory per run (concurrent runs must not share the header), whose name has a
+     space; removed even if the compilation raises. *)
+  let dir =
+    let base = Filename.temp_file "hipjit include " "" in
+    Sys.remove base;
+    Sys.mkdir base 0o755;
+    base
+  in
   let header = Filename.concat dir "hipjit_test_header.h" in
-  Out_channel.with_open_bin header (fun oc ->
-      output_string oc "#pragma once\n#define HIPJIT_TEST_SCALE 2.0f\n");
-  let tracked =
-    Hiprtc.compile_to_code_with_includes
-      ~hip_src:
-        ("#include <hip/hip_fp16.h>\n#include \"hipjit_test_header.h\"\n"
-        ^ "extern \"C\" __global__ void scale(float *x) { x[threadIdx.x] *= HIPJIT_TEST_SCALE; }\n")
-      ~name:"scale.hip" ~options:[ arch; "-I" ^ dir ] ~with_debug:false
+  let cleanup () =
+    (try Sys.remove header with Sys_error _ -> ());
+    try Sys.rmdir dir with Sys_error _ -> ()
   in
-  let ends_with ~suffix s =
-    let n = String.length s and k = String.length suffix in
-    n >= k && String.sub s (n - k) k = suffix
-  in
-  (match Hiprtc.included_files tracked with
-  | None -> Printf.printf "tracked includes: unavailable\n%!"
-  | Some files ->
-      Printf.printf "tracked includes: user header at its -I path: %b\n%!"
-        (List.exists (fun f -> f = header || f = String.map (function '\\' -> '/' | c -> c) header) files);
-      Printf.printf "tracked includes: HIP header hip_fp16.h: %b\n%!"
-        (List.exists (ends_with ~suffix:"hip_fp16.h") files);
-      Printf.printf "tracked includes: all exist, no duplicates: %b\n%!"
-        (List.for_all Sys.file_exists files
-        && List.length (List.sort_uniq compare files) = List.length files));
-  Sys.remove header;
-  (try Sys.rmdir dir with Sys_error _ -> ());
+  Fun.protect ~finally:cleanup (fun () ->
+      let oc = open_out_bin header in
+      output_string oc "#pragma once\n#define HIPJIT_TEST_SCALE 2.0f\n";
+      close_out oc;
+      let tracked =
+        Hiprtc.compile_to_code_with_includes
+          ~hip_src:
+            ("#include <hip/hip_fp16.h>\n#include \"hipjit_test_header.h\"\n"
+            ^ "extern \"C\" __global__ void scale(float *x) { x[threadIdx.x] *= HIPJIT_TEST_SCALE; }\n"
+            )
+          ~name:"scale.hip" ~options:[ arch; "-I" ^ dir ] ~with_debug:false
+      in
+      (* Windows paths may come back with either separator and a different drive-letter case. *)
+      let normalize f =
+        if Sys.win32 then String.lowercase_ascii (String.map (function '\\' -> '/' | c -> c) f)
+        else f
+      in
+      let ends_with ~suffix s =
+        let n = String.length s and k = String.length suffix in
+        n >= k && String.sub s (n - k) k = suffix
+      in
+      match Hiprtc.included_files tracked with
+      | None -> Printf.printf "tracked includes: unavailable\n%!"
+      | Some files ->
+          Printf.printf "tracked includes: user header at its -I path: %b\n%!"
+            (List.exists (fun f -> normalize f = normalize header) files);
+          Printf.printf "tracked includes: HIP header hip_fp16.h: %b\n%!"
+            (List.exists (ends_with ~suffix:"hip_fp16.h") files);
+          Printf.printf "tracked includes: all exist, no duplicates: %b\n%!"
+            (List.for_all Sys.file_exists files
+            && List.length (List.sort_uniq compare files) = List.length files));
   Printf.printf "OK\n%!"

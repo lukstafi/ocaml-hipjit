@@ -106,10 +106,29 @@ let parse_deps_file contents =
     flush ();
     Some (List.rev !files)
 
-let read_included_files deps_file =
-  match In_channel.with_open_bin deps_file In_channel.input_all with
+(* Reads a whole file; [None] on any error. Avoids [In_channel] (OCaml >= 4.14). Reads in chunks
+   until end of file rather than trusting the reported length, which sysfs files misreport. *)
+let read_file file =
+  match open_in_bin file with
   | exception Sys_error _ -> None
-  | contents -> (
+  | ic ->
+      Fun.protect
+        ~finally:(fun () -> close_in_noerr ic)
+        (fun () ->
+          let buf = Buffer.create 256 and chunk = Bytes.create 4096 in
+          let rec go () =
+            match input ic chunk 0 (Bytes.length chunk) with
+            | 0 -> ()
+            | n ->
+                Buffer.add_subbytes buf chunk 0 n;
+                go ()
+          in
+          match go () with exception Sys_error _ -> None | () -> Some (Buffer.contents buf))
+
+let read_included_files deps_file =
+  match read_file deps_file with
+  | None -> None
+  | Some contents -> (
       match parse_deps_file contents with
       | None -> None
       | Some files ->

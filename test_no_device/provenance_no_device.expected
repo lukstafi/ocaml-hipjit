@@ -1,0 +1,8 @@
+loaded amdhip64: true
+loaded hiprtc: true
+loaded amd_comgr: true
+loaded library paths exist: true
+loaded libraries are deterministic: true
+driver identity present where expected: true
+driver identity is deterministic: true
+OK

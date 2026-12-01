@@ -65,7 +65,10 @@ For cache keys that must change when any input to kernel timing changes (ahrefs/
 Linux `/proc/sys/kernel/{osrelease,version}`, `/sys/module/amdgpu/{version,srcversion}`, and per
 device `/sys/bus/pci/devices/<domain:bus:dev>.0/{vbios_version,fw_version/*}`; Windows the display
 device class registry key (C stub). Loaded libraries come from `dl_iterate_phdr` /
-`EnumProcessModules` in `src/hipjit_provenance_stubs.c`, filtered by basename into components;
+`EnumProcessModules` in `src/hipjit_provenance_stubs.c`; on Linux each object's path is the one
+`/proc/self/maps` records for its first PT_LOAD address, reported only while `stat` of that path
+matches the mapping's device+inode (a library replaced by an upgrade after loading is omitted, not
+reported under the new file's path). Filtered by basename into components;
 distro comgr links `libLLVM.so.N` dynamically, so `llvm` is a component. comgr is `dlopen`ed by
 hiprtc on first compile. Included headers come from clang's dependency file
 (`-Xclang -dependency-file <tmp> -Xclang -MT -Xclang <target> -Xclang -sys-header-deps`, forwarded
@@ -76,8 +79,12 @@ argument there would be unerasable), hence the separate `compile_to_code_with_in
 
 ## Testing
 
-- `test_no_device/`: hiprtc-only golden test, no GPU needed (includes header tracking through an
-  `-I` directory whose name contains a space).
+- `test_no_device/`: no GPU needed (pass in opam's sandbox and on CI). `saxpy_code`: hiprtc only,
+  incl. header tracking through a fresh `-I` directory whose name contains a space; every compile
+  passes an explicit `--offload-arch` (without one hiprtc targets the current device and fails
+  when none is visible). `provenance_no_device`: loaded libraries and driver identity, never
+  calling `hipInit`.
+- Stay compatible with the declared minimum OCaml (4.13): no `In_channel`/`Out_channel`.
 - `test/`: GPU tests, skipped when `HIPJIT_NO_GPU=true`. On Windows the run rules prepend
   `<hip>/bin` to PATH (hiprtc DLLs live there; the HIP runtime itself loads from the driver's
   System32 copy) and pipe through `filter_output.exe` to drop the `HIP Library Path:` banner that

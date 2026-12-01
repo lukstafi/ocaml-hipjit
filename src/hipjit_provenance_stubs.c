@@ -143,45 +143,118 @@ value hipjit_windows_display_drivers(value unit) {
 #if defined(__linux__) || defined(__FreeBSD__) || defined(__NetBSD__) || defined(__OpenBSD__)
 #include <limits.h>
 #include <link.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <sys/stat.h>
+#ifdef __linux__
+#include <sys/sysmacros.h>
+#endif
 
-struct names {
-  char **items;
+struct object {
+  char *name;          /* As the loader recorded it; may be a symlink or a relative path. */
+  uintptr_t load_addr; /* An address inside the object's first loadable segment. */
+};
+
+struct objects {
+  struct object *items;
   size_t len, cap;
 };
 
 static int collect(struct dl_phdr_info *info, size_t size, void *data) {
   (void)size;
-  struct names *acc = data;
+  struct objects *acc = data;
   if (info->dlpi_name == NULL || info->dlpi_name[0] == '\0') return 0;
-  /* Canonicalize: resolve symlinks such as libamdhip64.so.7 -> libamdhip64.so.7.1.52801. */
-  char *resolved = realpath(info->dlpi_name, NULL);
-  char *s = resolved != NULL ? resolved : strdup(info->dlpi_name);
-  if (s == NULL) return 0;
+  uintptr_t addr = 0;
+  int found = 0;
+  for (int i = 0; i < info->dlpi_phnum && !found; i++)
+    if (info->dlpi_phdr[i].p_type == PT_LOAD) {
+      addr = (uintptr_t)info->dlpi_addr + (uintptr_t)info->dlpi_phdr[i].p_vaddr;
+      found = 1;
+    }
+  if (!found) return 0;
+  char *name = strdup(info->dlpi_name);
+  if (name == NULL) return 0;
   if (acc->len == acc->cap) {
     size_t cap = acc->cap ? 2 * acc->cap : 64;
-    char **items = realloc(acc->items, cap * sizeof(char *));
+    struct object *items = realloc(acc->items, cap * sizeof(struct object));
     if (items == NULL) {
-      free(s);
+      free(name);
       return 0;
     }
     acc->items = items;
     acc->cap = cap;
   }
-  acc->items[acc->len++] = s;
+  acc->items[acc->len].name = name;
+  acc->items[acc->len].load_addr = addr;
+  acc->len++;
   return 0;
 }
+
+#ifdef __linux__
+/* The file actually mapped at [addr], from /proc/self/maps: the kernel records the mapped file's
+   path when it is mapped (symlinks resolved), with " (deleted)" appended once it is unlinked or
+   replaced. Returns a malloc'ed path only when that path still names the very file that is mapped
+   (same device and inode, and not deleted); NULL otherwise. Unlike realpath() on the loader's
+   name, this cannot report a library that an upgrade installed after the process loaded the old
+   one. */
+static char *mapped_file(FILE *maps, uintptr_t addr) {
+  char *line = NULL;
+  size_t cap = 0;
+  char *result = NULL;
+  rewind(maps);
+  while (getline(&line, &cap, maps) != -1) {
+    unsigned long start, end, offset, inode;
+    unsigned int dev_major, dev_minor;
+    char perms[8];
+    int path_at = 0;
+    if (sscanf(line, "%lx-%lx %7s %lx %x:%x %lu %n", &start, &end, perms, &offset, &dev_major,
+               &dev_minor, &inode, &path_at) < 7)
+      continue;
+    if (addr < start || addr >= end) continue;
+    char *path = line + path_at;
+    size_t n = strlen(path);
+    while (n > 0 && (path[n - 1] == '\n' || path[n - 1] == ' ')) path[--n] = '\0';
+    static const char deleted[] = " (deleted)";
+    size_t dl = sizeof(deleted) - 1;
+    struct stat st;
+    if (n > 0 && path[0] == '/' && inode != 0 && !(n >= dl && strcmp(path + n - dl, deleted) == 0) &&
+        stat(path, &st) == 0 && (unsigned long)st.st_ino == inode &&
+        major(st.st_dev) == dev_major && minor(st.st_dev) == dev_minor)
+      result = strdup(path);
+    break;
+  }
+  free(line);
+  return result;
+}
+#endif
 
 value hipjit_loaded_modules(value unit) {
   CAMLparam1(unit);
   CAMLlocal1(result);
   result = Val_emptylist;
   /* Collect first: allocating OCaml values inside the callback would run under the loader lock. */
-  struct names acc = {NULL, 0, 0};
+  struct objects acc = {NULL, 0, 0};
   dl_iterate_phdr(collect, &acc);
+#ifdef __linux__
+  /* Without /proc nothing can be verified, so nothing is reported. */
+  FILE *maps = fopen("/proc/self/maps", "r");
+#endif
   for (size_t i = 0; i < acc.len; i++) {
-    cons_string(&result, acc.items[i]);
-    free(acc.items[i]);
+#ifdef __linux__
+    char *path = maps != NULL ? mapped_file(maps, acc.items[i].load_addr) : NULL;
+#else
+    /* No /proc/self/maps: resolve the loader's name, unverified. */
+    char *path = realpath(acc.items[i].name, NULL);
+#endif
+    if (path != NULL) {
+      cons_string(&result, path);
+      free(path);
+    }
+    free(acc.items[i].name);
   }
+#ifdef __linux__
+  if (maps != NULL) fclose(maps);
+#endif
   free(acc.items);
   CAMLreturn(result);
 }

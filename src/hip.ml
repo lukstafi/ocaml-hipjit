@@ -354,10 +354,29 @@ module Provenance = struct
            | _ -> None)
     |> List.sort (fun a b -> compare (a.component, a.path) (b.component, b.path))
 
-  let read_trimmed file =
-    match In_channel.with_open_bin file In_channel.input_all with
+  (* Reads a whole file; [None] on any error. Avoids [In_channel] (OCaml >= 4.14). Reads in chunks
+     until end of file rather than trusting the reported length, which sysfs files misreport. *)
+  let read_file file =
+    match open_in_bin file with
     | exception Sys_error _ -> None
-    | s -> ( match String.trim s with "" -> None | s -> Some s)
+    | ic ->
+        Fun.protect
+          ~finally:(fun () -> close_in_noerr ic)
+          (fun () ->
+            let buf = Buffer.create 256 and chunk = Bytes.create 4096 in
+            let rec go () =
+              match input ic chunk 0 (Bytes.length chunk) with
+              | 0 -> ()
+              | n ->
+                  Buffer.add_subbytes buf chunk 0 n;
+                  go ()
+            in
+            match go () with exception Sys_error _ -> None | () -> Some (Buffer.contents buf))
+
+  let read_trimmed file =
+    match read_file file with
+    | None -> None
+    | Some s -> ( match String.trim s with "" -> None | s -> Some s)
 
   let entry key file = Option.map (fun v -> (key, v)) (read_trimmed file)
 
@@ -380,14 +399,17 @@ module Provenance = struct
         ]
 
   let pci_sysfs_dir device =
-    let a = Device.get_attributes device in
-    Printf.sprintf "/sys/bus/pci/devices/%04x:%02x:%02x.0" a.pci_domain_id a.pci_bus_id
-      a.pci_device_id
+    match Device.get_attributes device with
+    | exception Hip_error _ -> None
+    | a ->
+        Some
+          (Printf.sprintf "/sys/bus/pci/devices/%04x:%02x:%02x.0" a.pci_domain_id a.pci_bus_id
+             a.pci_device_id)
 
   let device_firmware device =
-    if Sys.win32 then []
-    else
-      let dir = pci_sysfs_dir device in
+    match if Sys.win32 then None else pci_sysfs_dir device with
+    | None -> []
+    | Some dir ->
       let fw_dir = Filename.concat dir "fw_version" in
       let fw_entries =
         match Sys.readdir fw_dir with

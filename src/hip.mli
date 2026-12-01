@@ -173,8 +173,13 @@ module Provenance : sig
             ["clang-cpp"], ["hsa-runtime64"], ["hsakmt"], ["drm_amdgpu"],
             ["rocprofiler-register"]. *)
     path : string;
-        (** The file the process loader actually selected, with symlinks resolved on Unix (e.g.
-            [/usr/lib/x86_64-linux-gnu/libamdhip64.so.7.1.52801]). *)
+        (** The file the process actually mapped (e.g.
+            [/usr/lib/x86_64-linux-gnu/libamdhip64.so.7.1.52801]), suitable for fingerprinting:
+            on Linux it comes from [/proc/self/maps] (symlinks resolved) and is reported only
+            while that path still names the very file that is mapped -- same device and inode,
+            not deleted. A library an upgrade replaced after the process loaded it is therefore
+            omitted rather than reported under the new file's path. On Windows, the loaded
+            module's file name (Windows keeps loaded DLLs from being overwritten). *)
   }
 
   val sexp_of_library : library -> Sexplib0.Sexp.t
@@ -202,7 +207,8 @@ module Provenance : sig
         [DriverDate], [RadeonSoftwareVersion], [MatchingDeviceId]. *)
 
   val device_firmware : Device.t -> (string * string) list
-  (** Per-device firmware identity. Linux, from the device's PCI sysfs directory:
+  (** Per-device firmware identity; no entries if the device's properties cannot be queried.
+      Linux, from the device's PCI sysfs directory:
       ["vbios_version"] and ["fw_version/<block>"] (e.g. [fw_version/mec_fw_version]) for each
       firmware block [amdgpu] exposes. Windows: no entries (the AMD display driver package bundles
       the firmware, so {!driver}'s [DriverVersion] covers it). *)
