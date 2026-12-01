@@ -34,6 +34,9 @@
 
 ### Fixed
 
+- `test_no_device` now passes an explicit `--offload-arch`: without it hiprtc targets the current
+  device and fails when none is visible (opam's build sandbox, CI). GPU tests are skipped under
+  opam builds (`HIPJIT_NO_GPU=true` via `build-env`), since the sandbox hides `/dev/kfd`.
 - Builds against a distribution-packaged ROCm under `/usr` (e.g. Ubuntu's `libamdhip64-dev`) are
   discovered without setting `HIP_PATH`.
 

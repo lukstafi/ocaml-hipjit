@@ -8,12 +8,16 @@ extern "C" __global__ void saxpy(float a, float *x, float *y, float *out, size_t
 }
 |}
 
+(* Without [--offload-arch], hiprtc targets the current default device -- and fails when no device
+   is visible (e.g. inside opam's build sandbox, or on CI). Any architecture works here. *)
+let arch = "--offload-arch=gfx1100"
+
 let () =
   let major, minor = Hiprtc.version () in
   assert (major >= 6 || (major = 0 && minor >= 0));
   Printf.printf "hiprtc version retrieved: %b\n%!" (major > 0);
   let code =
-    Hiprtc.compile_to_code ~hip_src:kernel ~name:"saxpy.hip" ~options:[ "-ffast-math" ]
+    Hiprtc.compile_to_code ~hip_src:kernel ~name:"saxpy.hip" ~options:[ arch; "-ffast-math" ]
       ~with_debug:true
   in
   let binary = Hiprtc.string_from_code code in
@@ -27,7 +31,7 @@ let () =
   (try
      ignore
      @@ Hiprtc.compile_to_code ~hip_src:"__global__ void bad() { syntax error; }" ~name:"bad.hip"
-          ~options:[] ~with_debug:false
+          ~options:[ arch ] ~with_debug:false
    with Hiprtc.Hiprtc_error { status; message = _ } ->
      Printf.printf "compilation error reported: %s\n%!"
        (Sexplib0.Sexp.to_string_hum @@ Hiprtc.sexp_of_result status));
@@ -46,7 +50,7 @@ let () =
       ~hip_src:
         ("#include <hip/hip_fp16.h>\n#include \"hipjit_test_header.h\"\n"
         ^ "extern \"C\" __global__ void scale(float *x) { x[threadIdx.x] *= HIPJIT_TEST_SCALE; }\n")
-      ~name:"scale.hip" ~options:[ "-I" ^ dir ] ~with_debug:false
+      ~name:"scale.hip" ~options:[ arch; "-I" ^ dir ] ~with_debug:false
   in
   let ends_with ~suffix s =
     let n = String.length s and k = String.length suffix in
