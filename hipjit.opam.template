@@ -1,3 +1,9 @@
+# GPU tests cannot run under opam: on Linux its build sandbox hides the GPU device nodes
+# (/dev/kfd), and CI machines have no GPU. `--with-test` thus runs only the hiprtc test
+# (test_no_device); run the GPU tests with `dune test` from a clone.
+build-env: [
+  [ HIPJIT_NO_GPU = "true" ]
+]
 post-messages: [
   "hipjit needs the AMD HIP runtime and hiprtc libraries at build and run time; these are provided through the conf-hip package, which resolves the SDK, exports HIP_PATH, and puts the SDK's bin directory on PATH via opam's environment. Load the opam environment -- e.g. `eval $(opam env)`, or its PowerShell equivalent -- so the amdhip64/hiprtc libraries are found."
 ]
