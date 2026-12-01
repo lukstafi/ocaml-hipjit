@@ -12,6 +12,15 @@ extern "C" __global__ void saxpy(float a, float *x, float *y, float *out, size_t
    is visible (e.g. inside opam's build sandbox, or on CI). Any architecture works here. *)
 let arch = "--offload-arch=gfx1100"
 
+(* hiprtc's built-in headers cover the HIP runtime basics only; other SDK headers such as
+   hip/hip_fp16.h need the SDK's include directory, as every real user passes it (conf-hip exports
+   HIP_PATH). A distribution install under /usr finds them on the default system path anyway. *)
+let sdk_include =
+  match Sys.getenv_opt "HIP_PATH" with
+  | Some hip when Sys.file_exists (Filename.concat hip "include") ->
+      [ "-I" ^ Filename.concat hip "include" ]
+  | _ -> []
+
 let () =
   let major, minor = Hiprtc.version () in
   assert (major >= 6 || (major = 0 && minor >= 0));
@@ -63,7 +72,7 @@ let () =
             ("#include <hip/hip_fp16.h>\n#include \"hipjit_test_header.h\"\n"
             ^ "extern \"C\" __global__ void scale(float *x) { x[threadIdx.x] *= HIPJIT_TEST_SCALE; }\n"
             )
-          ~name:"scale.hip" ~options:[ arch; "-I" ^ dir ] ~with_debug:false
+          ~name:"scale.hip" ~options:((arch :: sdk_include) @ [ "-I" ^ dir ]) ~with_debug:false
       in
       (* Windows paths may come back with either separator and a different drive-letter case. *)
       let normalize f =

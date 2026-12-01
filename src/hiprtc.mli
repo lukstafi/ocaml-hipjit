@@ -46,8 +46,10 @@ val compile_to_code :
     architecture of the current default device. If [with_debug] is [true], the compilation log is
     included even in case of compilation success (see {!compilation_log}).
 
-    NOTE: unlike NVRTC, hiprtc ships built-in HIP headers, so no include path is prepended to
-    [options]. *)
+    NOTE: unlike NVRTC, hiprtc ships built-in headers for the HIP runtime basics, so kernels
+    using only those need no include path, and none is prepended to [options]. Other SDK headers
+    (e.g. [hip/hip_fp16.h]) are not built in: pass [-I<HIP_PATH>/include] for them, unless the SDK
+    is installed under [/usr], whose include directory is on the default search path. *)
 
 val compile_to_code_with_includes :
   hip_src:string -> name:string -> options:string list -> with_debug:bool -> compile_to_code_result

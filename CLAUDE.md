@@ -12,7 +12,8 @@ Bindings to AMD HIP (`amdhip64`) and hiprtc, deliberately mirroring
   binding of `hipDeviceProp_t`) and `bindings.ml` (a `Functions (F : Ctypes.FOREIGN)` functor).
   Consumers use `Hip_ffi.C.Functions` and `Hip_ffi.Types_generated`.
 - `src/`: the public API. `Hiprtc` mirrors `Nvrtc` (difference: hiprtc emits a binary code object,
-  so `compile_to_code`, and no include path needs to be prepended — hiprtc has built-in headers).
+  so `compile_to_code`; hiprtc's built-in headers cover only the runtime basics, so headers such
+  as `hip/hip_fp16.h` need `-I<HIP_PATH>/include` except under a `/usr` install).
   `Hip` mirrors `Cuda`: same `check`/exception error model with `hip_call_hook`, `Gc.finalise`
   resource management, `freed` atomic-bool use-after-free guards, `Delimited_event` + per-stream
   `args_lifetimes`/`owned_events` bookkeeping.
