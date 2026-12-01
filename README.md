@@ -7,8 +7,9 @@ against `Cuda` / `Nvrtc` ports nearly 1:1 to `Hip` / `Hiprtc`.
 
 The bindings cover devices, (primary) contexts, streams, events and delimited events, device
 memory with sync/async copies and memsets, module loading, kernel launches, per-kernel attribute
-and occupancy queries, graph capture and replay, and runtime compilation of HIP C++ to GPU code
-objects.
+and occupancy queries, graph capture and replay, runtime compilation of HIP C++ to GPU code
+objects, and provenance queries identifying the actual software / driver / firmware stack (see
+below).
 
 See [CHANGES.md](CHANGES.md) for the release history.
 
@@ -29,36 +30,53 @@ See [CHANGES.md](CHANGES.md) for the release history.
 
 Requirements:
 
-- **Linux**: install [ROCm](https://rocm.docs.amd.com/) (or at least the HIP runtime and hiprtc);
-  set `HIP_PATH` if the installation prefix differs from `/opt/rocm`.
+- **Linux**: install [ROCm](https://rocm.docs.amd.com/) (or at least the HIP runtime and hiprtc),
+  either AMD's packages under `/opt/rocm` or the distribution's (e.g. Ubuntu's `libamdhip64-dev`,
+  under `/usr`); set `HIP_PATH` if the installation prefix is elsewhere.
 - **Windows**: install the [AMD HIP SDK](https://www.amd.com/en/developer/resources/rocm-hub/hip-sdk.html).
   The installer sets the `HIP_PATH` environment variable. At run time, executables need
   `%HIP_PATH%\bin` on `PATH` so that the hiprtc DLLs are found (the HIP runtime itself is loaded
   from the AMD driver in `System32`).
 
 SDK discovery is delegated to the `conf-hip` opam package (and its helper `conf-hip-config`), a
-dependency of `hipjit`. It resolves the SDK prefix (`HIP_PATH`, then — on Windows — the registry
-and a scan of `C:\Program Files\AMD\ROCm`), exports `HIP_PATH`, and prepends the SDK's `bin`
-directory to `PATH` through opam's environment. On Windows it exposes the SDK through a space-free
-NTFS junction `%LOCALAPPDATA%\hip_path_link` (clang's `-I` rejects spaces, and the SDK installs
-under `C:\Program Files`).
+dependency of `hipjit`, mirroring `conf-cuda` / `conf-cuda-config`. It resolves the SDK prefix
+(`HIP_PATH`, `ROCM_PATH`, `/opt/rocm`, then `/usr`; on Windows `HIP_PATH`, the registry, then a
+scan of `C:\Program Files\AMD\ROCm`), exports `HIP_PATH`, and prepends the SDK's `bin` directory
+to `PATH` through opam's environment. On Windows it exposes the SDK through a space-free NTFS
+junction `%LOCALAPPDATA%\hip_path_link` (clang's `-I` rejects spaces, and the SDK installs under
+`C:\Program Files`).
 
-> **Note.** `conf-hip` and `conf-hip-config` are not in the opam repository yet, so they must be
-> pinned before installing or building `hipjit`:
+> **Note.** `conf-hip` and `conf-hip-config` are submitted to the opam repository together with
+> `hipjit`. Until they are merged there, pin them from a checkout of the submission branch:
 >
 > ```sh
 > opam pin add conf-hip-config.1 <opam-repository>/packages/conf-hip-config/conf-hip-config.1
 > opam pin add conf-hip.1 <opam-repository>/packages/conf-hip/conf-hip.1
 > ```
->
-> Without these pins the solver cannot satisfy `hipjit`'s `conf-hip` dependency. They will be
-> submitted to the opam repository before `hipjit` is released there.
 
 Then: `opam install hipjit`. Load the opam environment (`eval $(opam env)`, or its PowerShell
 equivalent) so that `HIP_PATH`/`PATH` are set before building from a clone (`dune build && dune test`).
 
 Tests that require a GPU are skipped when the environment variable `HIPJIT_NO_GPU=true`;
 `test_no_device` only needs the hiprtc library, not a GPU.
+
+## Provenance
+
+On AMD, `Hip.driver_get_version` returns the HIP runtime's own version, and the ROCm components
+(runtime, hiprtc, comgr, LLVM, HSA runtime, kernel driver, firmware) are often updated
+independently of each other and of the version numbers the APIs report. For keying caches of
+measurements such as kernel timings, `hipjit` reports what is actually in use:
+
+- `Hip.Provenance.loaded_libraries`: the HIP-stack shared objects the loader actually selected
+  (e.g. `libamdhip64`, `libhiprtc`, `libamd_comgr`, and the `libLLVM` a distribution's comgr links).
+- `Hip.Provenance.driver`: kernel / display driver identity (Linux: kernel release and build,
+  `amdgpu` module version and source checksum; Windows: the AMD display driver registry entries).
+- `Hip.Provenance.device_firmware`: per-device VBIOS and firmware versions (Linux sysfs).
+- `Hiprtc.compile_to_code_with_includes` / `Hiprtc.included_files`: the header files a
+  compilation actually read, as resolved by the compiler (e.g. rocWMMA or SDK headers selected by
+  `-I`), for fingerprinting.
+
+None of these raise: unavailable metadata yields no entries.
 
 ## Example
 

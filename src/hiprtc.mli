@@ -28,6 +28,8 @@ type compile_to_code_result = {
   log : string option;
   code : (char Ctypes.ptr[@sexp.opaque]);
   code_length : int;
+  included_files : string list option;
+      (** See {!included_files}. [None] unless produced by {!compile_to_code_with_includes}. *)
 }
 (** The values passed from {!compile_to_code} to {!Hip.Module.load_data_ex}. Unlike NVRTC (which
     produces textual PTX assembly), hiprtc produces a binary GPU code object, ready to be loaded as
@@ -47,9 +49,32 @@ val compile_to_code :
     NOTE: unlike NVRTC, hiprtc ships built-in HIP headers, so no include path is prepended to
     [options]. *)
 
+val compile_to_code_with_includes :
+  hip_src:string -> name:string -> options:string list -> with_debug:bool -> compile_to_code_result
+(** Like {!compile_to_code}, but additionally records which header files the compiler actually
+    read, see {!included_files}. Implemented by asking the compiler for a make-style dependency
+    file (via [-Xclang -dependency-file ... -Xclang -sys-header-deps]) in a temporary file, which
+    is parsed and removed. *)
+
 val string_from_code : compile_to_code_result -> string
 (** The stored code object binary as a string of bytes (not human-readable, suitable for e.g.
     writing to a [.hsaco] file), see [hiprtcGetCode]. *)
 
 val compilation_log : compile_to_code_result -> string option
 (** The stored side output of the compilation, see [hiprtcGetProgramLog]. *)
+
+val included_files : compile_to_code_result -> string list option
+(** The header files the compilation actually read, as resolved by the compiler itself (so they
+    reflect the [-I] / [-isystem] search order in effect and the files the include directives
+    selected, not a guess at them), in first-inclusion order and without duplicates. Useful for
+    fingerprinting compilation inputs whose contents can change independently of the hiprtc and
+    runtime version numbers (e.g. rocWMMA or HIP SDK headers).
+
+    Excluded: the source itself and hiprtc's built-in headers (e.g. [hiprtc_runtime.h]), which
+    comgr materializes as ephemeral copies in a temporary directory; they ship inside the hiprtc /
+    hiprtc-builtins / comgr libraries, so their identity is that of the loaded libraries, see
+    [Hip.Provenance.loaded_libraries].
+
+    [None] when the result did not come from {!compile_to_code_with_includes}, or when the
+    dependency file could not be produced or read (e.g. a toolchain that ignores the options).
+    [Some []] means the compilation read no header files from disk. *)

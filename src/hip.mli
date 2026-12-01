@@ -47,7 +47,9 @@ val init : ?flags:int -> unit -> unit
      hipInit}. *)
 
 val driver_get_version : unit -> int
-(** The HIP driver version (on AMD, of the HIP runtime). *)
+(** [hipDriverGetVersion]. NOTE: on AMD this returns [HIP_VERSION], i.e. the version of the HIP
+    runtime library -- {e not} the identity of the independently installed kernel / display
+    driver. For that, see {!Provenance.driver}. *)
 
 val runtime_get_version : unit -> int
 (** The HIP runtime version. *)
@@ -148,6 +150,62 @@ module Device : sig
 
   val get_attributes : t -> attributes
   (** The device's properties, from [hipGetDeviceProperties]. *)
+end
+
+(** Identity of the software, driver and firmware stack the process actually runs on, beyond what
+    the HIP version numbers convey. Intended for keying caches of measurements (e.g. kernel
+    timings) that an update of any of these inputs can invalidate: on AMD, {!driver_get_version}
+    reports the HIP runtime version, and the ROCm components (the runtime, hiprtc, comgr, LLVM, the
+    HSA runtime, the kernel driver and firmware) are often packaged and updated independently --
+    e.g. a distribution can update [libamd_comgr] or [libLLVM] without changing
+    [hipRuntimeGetVersion] or [hiprtcVersion]. For the header files a compilation read, see
+    {!Hiprtc.compile_to_code_with_includes}.
+
+    Contract for unavailable metadata: none of these functions raises; a query that is not
+    supported on the platform, or whose source is unreadable, contributes no entries (an empty
+    list in the worst case). Entries come in a deterministic order, so equal inputs yield equal
+    results. Callers that need content identity should fingerprint the returned file paths
+    themselves (e.g. size and mtime, or a hash). *)
+module Provenance : sig
+  type library = {
+    component : string;
+        (** One of ["amdhip64"], ["hiprtc"], ["hiprtc-builtins"], ["amd_comgr"], ["llvm"],
+            ["clang-cpp"], ["hsa-runtime64"], ["hsakmt"], ["drm_amdgpu"],
+            ["rocprofiler-register"]. *)
+    path : string;
+        (** The file the process loader actually selected, with symlinks resolved on Unix (e.g.
+            [/usr/lib/x86_64-linux-gnu/libamdhip64.so.7.1.52801]). *)
+  }
+
+  val sexp_of_library : library -> Sexplib0.Sexp.t
+
+  val loaded_libraries : unit -> library list
+  (** The HIP-stack shared objects currently mapped into the process (Linux: [dl_iterate_phdr];
+      Windows: [EnumProcessModules]), sorted by component. This reports what the loader selected,
+      not what a search path suggests.
+
+      NOTE: some components are loaded lazily -- hiprtc loads comgr (and through it LLVM) on the
+      first compilation -- so query this after the first compilation to observe the full set. *)
+
+  val all_loaded_libraries : unit -> string list
+  (** All shared objects mapped into the process, unfiltered. *)
+
+  val driver : unit -> (string * string) list
+  (** Host-wide kernel / display driver identity.
+
+      - Linux: ["kernel_release"] and ["kernel_version"] (the in-tree [amdgpu] driver is versioned
+        with the kernel; the latter distinguishes rebuilds of the same release),
+        ["amdgpu_version"] (only present for an out-of-tree DKMS [amdgpu] driver), and
+        ["amdgpu_srcversion"] (the checksum of the loaded [amdgpu] module's sources).
+      - Windows: for each AMD display adapter driver in the registry (the display device class),
+        ["display/<subkey>/<field>"] for [<field>] among [DriverDesc], [DriverVersion],
+        [DriverDate], [RadeonSoftwareVersion], [MatchingDeviceId]. *)
+
+  val device_firmware : Device.t -> (string * string) list
+  (** Per-device firmware identity. Linux, from the device's PCI sysfs directory:
+      ["vbios_version"] and ["fw_version/<block>"] (e.g. [fw_version/mec_fw_version]) for each
+      firmware block [amdgpu] exposes. Windows: no entries (the AMD display driver package bundles
+      the firmware, so {!driver}'s [DriverVersion] covers it). *)
 end
 
 (** All of HIP's context management functionality. Note that contexts are deprecated on the AMD

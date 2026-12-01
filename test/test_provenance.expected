@@ -1,0 +1,9 @@
+loaded amdhip64: true
+loaded hiprtc: true
+loaded amd_comgr: true
+loaded library paths exist: true
+loaded libraries are deterministic: true
+driver identity non-empty: true
+driver identity is deterministic: true
+device firmware is deterministic: true
+OK

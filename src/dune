@@ -8,4 +8,7 @@
  (public_name hipjit.hip)
  (name hip)
  (modules hip)
+ (foreign_stubs
+  (language c)
+  (names hipjit_provenance_stubs))
  (libraries hip_ffi hiprtc sexplib0))

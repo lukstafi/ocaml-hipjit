@@ -34,9 +34,10 @@ type compile_to_code_result = {
   log : string option;
   code : (char Ctypes.ptr[@sexp.opaque]);
   code_length : int;
+  included_files : string list option;
 }
 
-let sexp_of_compile_to_code_result { log; code = _; code_length } =
+let sexp_of_compile_to_code_result { log; code = _; code_length; included_files } =
   let log_sexp =
     match log with
     | None -> Sexplib0.Sexp.Atom "None"
@@ -48,10 +49,108 @@ let sexp_of_compile_to_code_result { log; code = _; code_length } =
       Sexplib0.Sexp.List [ Sexplib0.Sexp.Atom "code"; Sexplib0.Sexp.Atom "<opaque>" ];
       Sexplib0.Sexp.List
         [ Sexplib0.Sexp.Atom "code_length"; Sexplib0.Sexp.Atom (Int.to_string code_length) ];
+      Sexplib0.Sexp.List
+        [
+          Sexplib0.Sexp.Atom "included_files";
+          (match included_files with
+          | None -> Sexplib0.Sexp.Atom "None"
+          | Some files ->
+              Sexplib0.Sexp.List
+                [
+                  Sexplib0.Sexp.Atom "Some";
+                  Sexplib0.Sexp.List (List.map (fun f -> Sexplib0.Sexp.Atom f) files);
+                ]);
+        ];
     ]
 
-let compile_to_code ~hip_src ~name ~options ~with_debug =
+(* The make-rule target name of the dependency file requested by [~track_includes]. *)
+let deps_target = "hipjit_included_files"
+
+(* Parses a make-syntax dependency file ["<target>: dep1 dep2 \\\n dep3 ..."] as written by clang:
+   backslash-newline continues the line, backslash-space is a space inside a path, [\#] is [#] and
+   [$$] is [$]; any other backslash is literal (Windows path separators). *)
+let parse_deps_file contents =
+  let prefix = deps_target ^ ":" in
+  let plen = String.length prefix in
+  if String.length contents < plen || String.sub contents 0 plen <> prefix then None
+  else
+    let n = String.length contents in
+    let files = ref [] and buf = Buffer.create 128 in
+    let flush () =
+      if Buffer.length buf > 0 then (
+        files := Buffer.contents buf :: !files;
+        Buffer.clear buf)
+    in
+    let i = ref plen in
+    while !i < n do
+      let c = contents.[!i] in
+      (if c = '\\' && !i + 1 < n then (
+         match contents.[!i + 1] with
+         | '\n' ->
+             flush ();
+             incr i
+         | '\r' when !i + 2 < n && contents.[!i + 2] = '\n' ->
+             flush ();
+             i := !i + 2
+         | (' ' | '#') as c' ->
+             Buffer.add_char buf c';
+             incr i
+         | _ -> Buffer.add_char buf c)
+       else if c = '$' && !i + 1 < n && contents.[!i + 1] = '$' then (
+         Buffer.add_char buf '$';
+         incr i)
+       else
+         match c with ' ' | '\t' | '\n' | '\r' -> flush () | _ -> Buffer.add_char buf c);
+      incr i
+    done;
+    flush ();
+    Some (List.rev !files)
+
+let read_included_files deps_file =
+  match In_channel.with_open_bin deps_file In_channel.input_all with
+  | exception Sys_error _ -> None
+  | contents -> (
+      match parse_deps_file contents with
+      | None -> None
+      | Some files ->
+          (* Drop comgr's ephemeral working copies (the source itself, and hiprtc's built-in
+             headers), which are deleted once compilation finishes; keep the first occurrence of
+             each remaining file. *)
+          let seen = Hashtbl.create 16 in
+          Some
+            (List.filter
+               (fun f ->
+                 if Hashtbl.mem seen f || not (Sys.file_exists f) then false
+                 else (
+                   Hashtbl.add seen f ();
+                   true))
+               files))
+
+let compile ~track_includes ~hip_src ~name ~options ~with_debug =
   let open Ctypes in
+  let deps_file =
+    if not track_includes then None
+    else
+      match Filename.temp_file "hipjit_deps" ".d" with
+      | exception Sys_error _ -> None
+      | f -> Some f
+  in
+  let remove_deps_file () =
+    match deps_file with None -> () | Some f -> ( try Sys.remove f with Sys_error _ -> ())
+  in
+  let options =
+    match deps_file with
+    | None -> options
+    | Some f ->
+        (* Clang's cc1 dependency-file options, forwarded through comgr. [-sys-header-deps] is
+           needed: the HIP headers, and anything reached through [-isystem], count as system
+           headers. *)
+        options
+        @ [
+            "-Xclang"; "-dependency-file"; "-Xclang"; f; "-Xclang"; "-MT"; "-Xclang"; deps_target;
+            "-Xclang"; "-sys-header-deps";
+          ]
+  in
   let prog = allocate_n hiprtc_program ~count:1 in
   (* Unlike NVRTC, hiprtc ships its own built-in HIP headers (hiprtc-builtins), so no include path
      needs to be prepended to the options. *)
@@ -76,6 +175,7 @@ let compile_to_code ~hip_src ~name ~options ~with_debug =
   let log_msg log = Option.value log ~default:"no compilation log" in
   let error prefix status log =
     ignore @@ Hiprtc_funs.hiprtc_destroy_program prog;
+    remove_deps_file ();
     raise @@ Hiprtc_error { status; message = prefix ^ " " ^ name ^ ": " ^ log_msg log }
   in
   let log =
@@ -101,7 +201,16 @@ let compile_to_code ~hip_src ~name ~options ~with_debug =
   let status = Hiprtc_funs.hiprtc_get_code !@prog code in
   if status <> HIPRTC_SUCCESS then error "hiprtc_get_code" status log;
   ignore @@ Hiprtc_funs.hiprtc_destroy_program prog;
-  { log; code; code_length = count }
+  let included_files = Option.bind deps_file read_included_files in
+  remove_deps_file ();
+  { log; code; code_length = count; included_files }
+
+let compile_to_code ~hip_src ~name ~options ~with_debug =
+  compile ~track_includes:false ~hip_src ~name ~options ~with_debug
+
+let compile_to_code_with_includes ~hip_src ~name ~options ~with_debug =
+  compile ~track_includes:true ~hip_src ~name ~options ~with_debug
 
 let string_from_code prog = Ctypes.string_from_ptr prog.code ~length:prog.code_length
 let compilation_log prog = prog.log
+let included_files prog = prog.included_files

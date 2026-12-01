@@ -35,17 +35,18 @@ Bindings to AMD HIP (`amdhip64`) and hiprtc, deliberately mirroring
 ## SDK discovery (delegated to conf-hip)
 
 SDK discovery lives in the `conf-hip` / `conf-hip-config` opam packages (mirroring `conf-cuda` /
-`conf-cuda-config`), which `hipjit` depends on — not in this repo. They are not submitted to the
-opam repository yet, so they must be pinned from an opam-repository checkout before `hipjit` can be
-installed or built (see README); this must happen before `hipjit` is released. Their two-layer
-split:
+`conf-cuda-config`), which `hipjit` depends on — not in this repo. Their opam files live in the
+opam-repository submission (locally: `~/opam-repository`, branch `hipjit-0.3.0`); until merged
+there they must be pinned from that checkout (see README). Their two-layer split:
 
 - `conf-hip-config` (discovery): resolves the SDK prefix and writes `conf-hip-config.config`
-  exposing `%{conf-hip-config:hip_path}%`. On Unix from `HIP_PATH` (default `/opt/rocm`); on
+  exposing `%{conf-hip-config:hip_path}%`. On Unix from `HIP_PATH`, then `ROCM_PATH`, then
+  `/opt/rocm` or the distro layout `/usr` (whichever has `include/hip/hip_runtime_api.h`); on
   Windows a PowerShell `build:` resolves `HIP_PATH` from the environment, then the registry (HKLM
   Session Manager Environment), then the newest `C:\Program Files\AMD\ROCm\*`, and creates an NTFS
   junction `%LOCALAPPDATA%\hip_path_link` to dodge spaces in paths (ocaml/ocaml#13917) — `hip_path`
-  is that junction (forward-slashed, usable by both clang `-I` and `PATH`).
+  is that junction (forward-slashed, usable by both clang `-I` and `PATH`), re-pointed if the
+  resolved SDK changes.
 - `conf-hip` (env + verify): compile-probes `hip/hip_runtime_api.h` + `hip/hiprtc.h`, then via
   `setenv` exports `HIP_PATH = %{conf-hip-config:hip_path}%` and prepends `%{...}%/bin` to `PATH`
   (the HIP-specific addition: AMD's Windows installer, unlike NVIDIA's, does not put the SDK bin on
@@ -57,12 +58,31 @@ dune files read `%{env:HIP_PATH}/include|lib|lib64` for `-I`/`-L`; Windows links
 GCC >= 14 needs `-Wno-incompatible-pointer-types` (ctypes cannot express `const`). Building from a
 clone requires the opam environment loaded (`eval $(opam env)`) so `HIP_PATH` is set.
 
+## Provenance (`Hip.Provenance`, `Hiprtc.compile_to_code_with_includes`)
+
+For cache keys that must change when any input to kernel timing changes (ahrefs/ocannl#1026).
+`hipDriverGetVersion` returns `HIP_VERSION` on AMD, so driver identity comes from elsewhere:
+Linux `/proc/sys/kernel/{osrelease,version}`, `/sys/module/amdgpu/{version,srcversion}`, and per
+device `/sys/bus/pci/devices/<domain:bus:dev>.0/{vbios_version,fw_version/*}`; Windows the display
+device class registry key (C stub). Loaded libraries come from `dl_iterate_phdr` /
+`EnumProcessModules` in `src/hipjit_provenance_stubs.c`, filtered by basename into components;
+distro comgr links `libLLVM.so.N` dynamically, so `llvm` is a component. comgr is `dlopen`ed by
+hiprtc on first compile. Included headers come from clang's dependency file
+(`-Xclang -dependency-file <tmp> -Xclang -MT -Xclang <target> -Xclang -sys-header-deps`, forwarded
+through comgr; plain `-MD -MF` is ignored by hiprtc); comgr's ephemeral copies (the source and
+built-in headers in its temp dir) are dropped by an existence check. Contract: never raise; missing
+metadata contributes no entries. `compile_to_code` keeps its all-labeled signature (an optional
+argument there would be unerasable), hence the separate `compile_to_code_with_includes`.
+
 ## Testing
 
-- `test_no_device/`: hiprtc-only golden test, no GPU needed.
+- `test_no_device/`: hiprtc-only golden test, no GPU needed (includes header tracking through an
+  `-I` directory whose name contains a space).
 - `test/`: GPU tests, skipped when `HIPJIT_NO_GPU=true`. On Windows the run rules prepend
   `<hip>/bin` to PATH (hiprtc DLLs live there; the HIP runtime itself loads from the driver's
   System32 copy) and pipe through `filter_output.exe` to drop the `HIP Library Path:` banner that
   `amdhip64_*.dll` prints to stdout on load.
+- `test/test_provenance.ml` prints only machine-independent facts; run it with
+  `HIPJIT_SHOW_PROVENANCE=true` to dump the actual libraries, driver and firmware values.
 - `dune test` requires the hiprtc DLLs to be locatable; the GPU saxpy test verifies compile →
   load → launch → copy-back end to end.
