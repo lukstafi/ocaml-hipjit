@@ -159,8 +159,9 @@ let compile ~track_includes ~hip_src ~name ~options ~with_debug =
     Hiprtc_funs.hiprtc_create_program prog hip_src name 0 (from_voidp string null)
       (from_voidp string null)
   in
-  if status <> HIPRTC_SUCCESS then
-    raise @@ Hiprtc_error { status; message = "hiprtc_create_program " ^ name };
+  if status <> HIPRTC_SUCCESS then (
+    remove_deps_file ();
+    raise @@ Hiprtc_error { status; message = "hiprtc_create_program " ^ name });
   let num_options = Array.length options in
   let get_c_options options =
     (* Keep string arrays alive to prevent GC during the hiprtc call. *)

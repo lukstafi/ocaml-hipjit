@@ -352,7 +352,7 @@ module Provenance = struct
                Hashtbl.add seen path ();
                Some { component; path }
            | _ -> None)
-    |> List.stable_sort (fun a b -> compare a.component b.component)
+    |> List.sort (fun a b -> compare (a.component, a.path) (b.component, b.path))
 
   let read_trimmed file =
     match In_channel.with_open_bin file In_channel.input_all with
