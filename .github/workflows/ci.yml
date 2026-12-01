@@ -147,7 +147,7 @@ jobs:
         uses: actions/cache@v6
         with:
           path: C:\Program Files\AMD\ROCm\7.14
-          key: therock-windows-${{ matrix.family }}-${{ matrix.rocm }}-subset-v1
+          key: therock-windows-${{ matrix.family }}-${{ matrix.rocm }}-subset-v2
 
       - name: Download and unpack the SDK subset
         if: steps.sdk-cache.outputs.cache-hit != 'true'
@@ -161,8 +161,9 @@ jobs:
           dest="/c/Program Files/AMD/ROCm/7.14"
           mkdir -p "$dest"
           # GNU tar (Git Bash's); '*' must not cross '/', so bin/*.dll stays top-level.
+          # amdhip64_7.dll imports rocm_kpack.dll; the rest import only system / VC++ runtime DLLs.
           tar --force-local -xzf "$archive" -C "$dest" --wildcards --no-wildcards-match-slash \
-            ./.info ./include './bin/amdhip64_*.dll' './bin/amd_comgr*' './bin/hiprtc*.dll' \
+            ./.info ./include './bin/amdhip64_*.dll' ./bin/rocm_kpack.dll './bin/amd_comgr*' './bin/hiprtc*.dll' \
             ./lib/amdhip64.lib ./lib/hiprtc.lib ./lib/llvm/amdgcn
           rm "$archive"
 
