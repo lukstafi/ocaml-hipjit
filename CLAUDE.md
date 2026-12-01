@@ -79,6 +79,16 @@ argument there would be unerasable), hence the separate `compile_to_code_with_in
 
 ## Testing
 
+CI (`.github/workflows/ci.yml`) has no GPU: every job runs with `HIPJIT_NO_GPU=true` (build +
+`test_no_device`), with SDK discovery done by the pinned conf packages (no `HIP_PATH` set). Jobs:
+AMD's apt packages under `/opt/rocm` (runtime via apt, `hip-dev` headers unpacked by hand to avoid
+the multi-GB `rocm-llvm`; ROCm 6.4 on OCaml 4.13, 7.2 on 5.4); Ubuntu 26.04's distribution ROCm
+under `/usr` in a container; Windows with a cached subset of TheRock's tarball unpacked under
+`C:\Program Files\AMD\ROCm\7.14` (exercises the directory scan and the junction). The conf
+packages are pinned from `lukstafi/opam-repository` branch `hipjit-0.3.0` until they are in
+opam-repository. AMD's packages do not register `/opt/rocm/lib` with the loader, so Unix links
+embed `-Wl,-rpath,<HIP_PATH>/lib` (`hip-lib.txt` / `hiprtc-lib.txt`, read with `%{read-lines:}`).
+
 - `test_no_device/`: no GPU needed (pass in opam's sandbox and on CI). `saxpy_code`: hiprtc only,
   incl. header tracking through a fresh `-I` directory whose name contains a space; every compile
   passes an explicit `--offload-arch` (without one hiprtc targets the current device and fails
