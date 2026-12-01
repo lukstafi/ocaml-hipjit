@@ -103,6 +103,9 @@ jobs:
       - name: Initialize opam on the system compiler
         run: |
           set -eux
+          # The checkout belongs to another uid than the container's root: without this, git
+          # refuses the repository ("dubious ownership") and `opam pin .` fails.
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
           opam init --bare --disable-sandboxing -n
           opam switch create default ocaml-system
       - name: Pin conf-hip-config and conf-hip
