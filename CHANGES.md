@@ -1,6 +1,30 @@
 # Changelog
 
-## [Unreleased]
+## [0.3.0] 2026-12-01
+
+opam's `hipjit.0.3.0` is built from the tag `0.3.0.1` (2026-12-02), which adds the first five
+entries under Changed below: the HIP libraries are loaded at first use rather than linked, so that
+a program linking hipjit starts without them (#6).
+
+### Added
+
+- `Hip.Provenance`: identity of the stack the process actually runs on, for keying caches of
+  measurements (e.g. kernel timings) that independent component updates invalidate
+  (ahrefs/ocannl#1026). None of these raise; unavailable metadata yields no entries.
+  - `loaded_libraries` / `all_loaded_libraries`: the HIP-stack shared objects the process loader
+    actually selected (`dl_iterate_phdr` on Linux, `EnumProcessModules` on Windows), with
+    symlinks resolved -- `amdhip64`, `hiprtc`, `hiprtc-builtins`, `amd_comgr`, `llvm` (which a
+    distribution's comgr may link dynamically), `hsa-runtime64`, `hsakmt`, `drm_amdgpu`, ...
+  - `driver`: kernel / display driver identity. Linux: kernel release and build string, `amdgpu`
+    module version (DKMS) and source checksum. Windows: the AMD display driver's registry entries
+    (`DriverVersion`, `RadeonSoftwareVersion`, ...).
+  - `device_firmware`: per-device VBIOS and firmware block versions (Linux sysfs).
+- `Hiprtc.compile_to_code_with_includes` and `Hiprtc.included_files`: the header files a
+  compilation actually read, as resolved by the compiler itself (through a clang dependency file
+  forwarded via comgr), for fingerprinting headers such as rocWMMA's whose contents can change
+  without any version number changing. `compile_to_code_result` gains the `included_files` field.
+  With comgr's compilation cache on (the default from ROCm 7.2) the compiler cannot report the
+  list, and `included_files` is `None`: set `AMD_COMGR_CACHE=0` for it.
 
 ### Changed
 
@@ -28,31 +52,6 @@
 - `Hipjit_loader.missing_symbols` checks that a library exports the symbols of given bindings
   without calling them; the device-free test `test_no_device/bound_symbols` uses it on every
   function bound for the HIP runtime and hiprtc, restoring the guarantee linking used to give.
-
-## [0.3.0] 2026-12-01
-
-### Added
-
-- `Hip.Provenance`: identity of the stack the process actually runs on, for keying caches of
-  measurements (e.g. kernel timings) that independent component updates invalidate
-  (ahrefs/ocannl#1026). None of these raise; unavailable metadata yields no entries.
-  - `loaded_libraries` / `all_loaded_libraries`: the HIP-stack shared objects the process loader
-    actually selected (`dl_iterate_phdr` on Linux, `EnumProcessModules` on Windows), with
-    symlinks resolved -- `amdhip64`, `hiprtc`, `hiprtc-builtins`, `amd_comgr`, `llvm` (which a
-    distribution's comgr may link dynamically), `hsa-runtime64`, `hsakmt`, `drm_amdgpu`, ...
-  - `driver`: kernel / display driver identity. Linux: kernel release and build string, `amdgpu`
-    module version (DKMS) and source checksum. Windows: the AMD display driver's registry entries
-    (`DriverVersion`, `RadeonSoftwareVersion`, ...).
-  - `device_firmware`: per-device VBIOS and firmware block versions (Linux sysfs).
-- `Hiprtc.compile_to_code_with_includes` and `Hiprtc.included_files`: the header files a
-  compilation actually read, as resolved by the compiler itself (through a clang dependency file
-  forwarded via comgr), for fingerprinting headers such as rocWMMA's whose contents can change
-  without any version number changing. `compile_to_code_result` gains the `included_files` field.
-  With comgr's compilation cache on (the default from ROCm 7.2) the compiler cannot report the
-  list, and `included_files` is `None`: set `AMD_COMGR_CACHE=0` for it.
-
-### Changed
-
 - SDK discovery and the run-time `PATH` setup moved out of the build into the new opam packages
   `conf-hip-config` (discovery: `HIP_PATH`, `ROCM_PATH`, `/opt/rocm`, the distribution layout
   under `/usr`; on Windows also the registry and `C:\Program Files\AMD\ROCm`, via the space-free
