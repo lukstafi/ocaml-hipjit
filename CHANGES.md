@@ -1,5 +1,31 @@
 # Changelog
 
+## [Unreleased]
+
+### Changed
+
+- `amdhip64` and `hiprtc` are no longer linked: they are loaded on the first call that needs them
+  (new library `hipjit.loader`, module `Hipjit_loader`), so an executable linking hipjit starts
+  whether or not they can be found -- e.g. a CPU-only OCANNL executable on Windows with a stale
+  `PATH` (#6, ahrefs/ocannl#1349). A missing library raises `Hip.Library_not_found` (=
+  `Hiprtc.Library_not_found`, with a printer listing every location tried) from that call;
+  `Hip.library_available` / `Hiprtc.library_available` check without raising. Search order: on
+  Windows the system's DLL search first for the HIP runtime (the driver's `System32` copy); then
+  `HIP_PATH` at run time, the SDK hipjit was built against, on Windows every
+  `%ProgramFiles%\AMD\ROCm\<version>`, and the system's default search. No `PATH` /
+  `LD_LIBRARY_PATH` setup is needed at run time any more, and on Unix no run path is embedded.
+- Only libraries of the HIP major version hipjit was built against are accepted. On Windows any
+  hiprtc of that major version is (`hiprtc<MM><mm>.dll`), preferring the build's minor version and
+  then the newest, so an SDK update no longer breaks an installed hipjit; a linked import library
+  named one exact DLL.
+- The function bindings go through libffi (`ctypes-foreign`, already a dependency) instead of
+  generated C stubs; the types are still generated from the headers. Functions the headers rename
+  by macro (from HIP 6, `hipGetDeviceProperties` is `hipGetDevicePropertiesR0600`) are looked up
+  under their renamed symbol, recovered at build time by stringifying the names through the
+  headers.
+- `Hip.Provenance.loaded_libraries` loads the HIP runtime and hiprtc first (when found), so that
+  they are reported whatever was called before.
+
 ## [0.3.0] 2026-12-01
 
 ### Added

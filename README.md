@@ -23,8 +23,10 @@ See [CHANGES.md](CHANGES.md) for the release history.
   take devices instead of contexts, contexts are deprecated in HIP (prefer
   `Hip.Device.set_current`, though `Hip.Context.get_primary` etc. work), and events lack CUDA's
   "external" flags.
-- `hipjit.hip_ffi`, `hipjit.hiprtc_ffi`: the low-level ctypes bindings (dune `ctypes` stanza with
-  build-time stub generation).
+- `hipjit.hip_ffi`, `hipjit.hiprtc_ffi`: the low-level ctypes bindings (types generated at build
+  time from the headers by the dune `ctypes` stanza; functions called through libffi).
+- `hipjit.loader` (module `Hipjit_loader`): loads the HIP runtime and hiprtc at first use; see
+  below.
 
 ## Installation
 
@@ -34,9 +36,7 @@ Requirements:
   either AMD's packages under `/opt/rocm` or the distribution's (e.g. Ubuntu's `libamdhip64-dev`,
   under `/usr`); set `HIP_PATH` if the installation prefix is elsewhere.
 - **Windows**: install the [AMD HIP SDK](https://www.amd.com/en/developer/resources/rocm-hub/hip-sdk.html).
-  The installer sets the `HIP_PATH` environment variable. At run time, executables need
-  `%HIP_PATH%\bin` on `PATH` so that the hiprtc DLLs are found (the HIP runtime itself is loaded
-  from the AMD driver in `System32`).
+  The installer sets the `HIP_PATH` environment variable.
 
 SDK discovery is delegated to the `conf-hip` opam package (and its helper `conf-hip-config`), a
 dependency of `hipjit`, mirroring `conf-cuda` / `conf-cuda-config`. It resolves the SDK prefix
@@ -56,6 +56,29 @@ junction `%LOCALAPPDATA%\hip_path_link` (clang's `-I` rejects spaces, and the SD
 
 Then: `opam install hipjit`. Load the opam environment (`eval $(opam env)`, or its PowerShell
 equivalent) so that `HIP_PATH`/`PATH` are set before building from a clone (`dune build && dune test`).
+
+### Loading the HIP libraries
+
+`hipjit` does not link `amdhip64` or `hiprtc`: it loads each on the first call that needs it. An
+executable linking `hipjit` therefore starts whether or not the libraries can be found -- which
+matters to programs that link it only to offer an optional HIP backend -- and a missing library
+surfaces as `Hip.Library_not_found` (the same exception as `Hiprtc.Library_not_found`) from that
+call; `Hip.library_available ()` / `Hiprtc.library_available ()` check without raising. The search
+order is:
+
+1. on Windows, for the HIP runtime only, the system's DLL search (the AMD display driver installs
+   the runtime matching it in `System32`);
+2. the SDK named by `HIP_PATH` at run time (`lib`, or `bin` on Windows);
+3. the SDK `hipjit` was built against (on Windows, the `conf-hip-config` junction, which follows
+   the resolved SDK);
+4. on Windows, every `%ProgramFiles%\AMD\ROCm\<version>\bin`, newest first;
+5. the system's default search (`LD_LIBRARY_PATH` and the loader cache; `PATH` on Windows).
+
+So no `PATH` or `LD_LIBRARY_PATH` setup is needed at run time. Only libraries of the major HIP
+version `hipjit` was built against are accepted (its types come from that version's headers). On
+Windows, where hiprtc's file name carries the minor version too (`hiprtc0701.dll`), any minor
+version is accepted, so an SDK update within a major version does not break an installed `hipjit`.
+After a major-version upgrade, rebuild it: `opam reinstall conf-hip-config`.
 
 Tests that require a GPU are skipped when the environment variable `HIPJIT_NO_GPU=true`;
 `test_no_device` only needs the hiprtc library, not a GPU.
