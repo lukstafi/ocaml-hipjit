@@ -2,9 +2,10 @@
 
 ## [0.3.0] 2026-12-01
 
-opam's `hipjit.0.3.0` is built from the tag `0.3.0.1` (2026-12-02), which adds the first five
-entries under Changed below: the HIP libraries are loaded at first use rather than linked, so that
-a program linking hipjit starts without them (#6).
+opam's `hipjit.0.3.0` is built from the tag `0.3.0.2` (2026-12-02). The tag `0.3.0.1` added the
+first five entries under Changed below: the HIP libraries are loaded at first use rather than
+linked, so that a program linking hipjit starts without them (#6). `0.3.0.2` adds the first entry
+under Fixed, for a heap corruption at exit that this loading caused.
 
 ### Added
 
@@ -64,6 +65,14 @@ a program linking hipjit starts without them (#6).
 
 ### Fixed
 
+- (tag `0.3.0.2`) Heap corruption at exit, usually reported by glibc as `corrupted double-linked
+  list`, in programs that assign the C `stderr` before their first HIP call and again after it
+  (OCANNL does both). The HIP runtime copies `stderr` into its log stream when it loads, and once
+  initialized its exit handler `fclose`s that copy if `stderr` has changed since. Loaded at first
+  use, it copied the program's stream and freed it at exit while the program still used it. The
+  HIP libraries now load while `stdout` / `stderr` are glibc's own streams, as they were when the
+  libraries were linked and initialized before `main` (Linux with glibc). New GPU test
+  `test/std_streams`.
 - `test_no_device` now passes an explicit `--offload-arch`: without it hiprtc targets the current
   device and fails when none is visible (opam's build sandbox, CI). GPU tests are skipped under
   opam builds (`HIPJIT_NO_GPU=true` via `build-env`), since the sandbox hides `/dev/kfd`.

@@ -78,3 +78,33 @@
   (<> %{env:HIPJIT_NO_GPU=false} true))
  (action
   (diff test_provenance.expected test_provenance.actual)))
+
+; Loading the HIP runtime at first use must not hand it a C stderr the program installed: its exit
+; handler would close (free) that stream. An extra line is the stream reporting its close.
+
+(executable
+ (name std_streams)
+ (modules std_streams)
+ (enabled_if
+  (<> %{env:HIPJIT_NO_GPU=false} true))
+ (foreign_stubs
+  (language c)
+  (names std_streams_stubs))
+ (libraries hip))
+
+(rule
+ (enabled_if
+  (<> %{env:HIPJIT_NO_GPU=false} true))
+ (action
+  (with-stdout-to
+   std_streams.actual
+   (pipe-stdout
+    (run ./std_streams.exe)
+    (run ./filter_output.exe)))))
+
+(rule
+ (alias runtest)
+ (enabled_if
+  (<> %{env:HIPJIT_NO_GPU=false} true))
+ (action
+  (diff std_streams.expected std_streams.actual)))

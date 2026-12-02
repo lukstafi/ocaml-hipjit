@@ -19,7 +19,12 @@
     structure layouts come from that version's headers. On Windows hiprtc's file name also carries
     the minor version ([hiprtc0701.dll]); there any minor version of the same major is accepted,
     preferring the one hipjit was built against, then the newest, so that an SDK update does not
-    break an installed hipjit. *)
+    break an installed hipjit.
+
+    With glibc the libraries load while the C [stdout] and [stderr] are glibc's own streams, as
+    when they were linked: the HIP runtime copies [stderr] as it loads, and at exit closes that
+    copy if [stderr] has changed since, which would free a stream the program had installed in
+    [stderr] before its first HIP call. *)
 
 val build_hip_path : string
 (** The SDK prefix hipjit was built against: the [HIP_PATH] that the [conf-hip] opam package
