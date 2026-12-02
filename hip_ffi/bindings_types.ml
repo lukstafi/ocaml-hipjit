@@ -283,6 +283,10 @@ type hip_stream_capture_mode =
   | HIP_STREAM_CAPTURE_MODE_UNCATEGORIZED of int64
 
 module Types (T : Ctypes.TYPE) = struct
+  (* The HIP version of the headers hipjit is built against: the loader accepts only a library of
+     the same major version (see Hipjit_loader). *)
+  let hip_version_major = T.constant "HIP_VERSION_MAJOR" T.int
+  let hip_version_minor = T.constant "HIP_VERSION_MINOR" T.int
   let hip_device_t = T.typedef T.int "hipDevice_t"
 
   let hip_device =

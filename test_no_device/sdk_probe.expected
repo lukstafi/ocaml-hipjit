@@ -1,0 +1,4 @@
+hiprtc call: ok
+hiprtc compile: true
+hiprtc available: true
+HIP runtime available: true

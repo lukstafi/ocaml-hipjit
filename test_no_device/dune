@@ -1,3 +1,6 @@
+; Tests that need no GPU. hipjit finds the HIP libraries itself (see Hipjit_loader), so the rules
+; set no PATH or library path.
+
 (executable
  (name saxpy_code)
  (modules saxpy_code)
@@ -5,27 +8,8 @@
 
 ; AMD_COMGR_CACHE=0: with comgr's compilation cache on (the default from ROCm 7.2), the compiler
 ; reports no include list (see Hiprtc.included_files).
-; On Windows, the hiprtc DLLs live in the HIP SDK's bin directory, which is not
-; necessarily on PATH; HIP_PATH (the no-spaces junction to the SDK) is exported by
-; the conf-hip opam package.
 
 (rule
- (enabled_if
-  (= %{os_type} Win32))
- (action
-  (setenv
-   PATH
-   "%{env:HIP_PATH=/opt/rocm}/bin;%{env:PATH=}"
-   (setenv
-    AMD_COMGR_CACHE
-    0
-    (with-stdout-to
-     saxpy_code.actual
-     (run ./saxpy_code.exe))))))
-
-(rule
- (enabled_if
-  (<> %{os_type} Win32))
  (action
   (setenv
    AMD_COMGR_CACHE
@@ -39,7 +23,7 @@
  (action
   (diff saxpy_code.expected saxpy_code.actual)))
 
-; Provenance queries that need no device. Links the HIP runtime (whose Windows DLL prints a
+; Provenance queries that need no device. Loads the HIP runtime (whose Windows DLL prints a
 ; "HIP Library Path:" banner on load, hence the filter) but never calls hipInit.
 
 (executable
@@ -48,21 +32,6 @@
  (libraries hip hiprtc sexplib0))
 
 (rule
- (enabled_if
-  (= %{os_type} Win32))
- (action
-  (setenv
-   PATH
-   "%{env:HIP_PATH=/opt/rocm}/bin;%{env:PATH=}"
-   (with-stdout-to
-    provenance_no_device.actual
-    (pipe-stdout
-     (run ./provenance_no_device.exe)
-     (run %{exe:../test/filter_output.exe}))))))
-
-(rule
- (enabled_if
-  (<> %{os_type} Win32))
  (action
   (with-stdout-to
    provenance_no_device.actual
@@ -74,3 +43,41 @@
  (alias runtest)
  (action
   (diff provenance_no_device.expected provenance_no_device.actual)))
+
+; The loader's search order and failure reporting, on a library that does not exist.
+
+(executable
+ (name loader_search)
+ (modules loader_search)
+ (libraries hipjit_loader ctypes unix))
+
+(rule
+ (action
+  (with-stdout-to
+   loader_search.actual
+   (run ./loader_search.exe))))
+
+(rule
+ (alias runtest)
+ (action
+  (diff loader_search.expected loader_search.actual)))
+
+; Whether the HIP libraries are found. CI also runs it with the SDK off PATH, and hidden.
+
+(executable
+ (name sdk_probe)
+ (modules sdk_probe)
+ (libraries hip hiprtc))
+
+(rule
+ (action
+  (with-stdout-to
+   sdk_probe.actual
+   (pipe-stdout
+    (run ./sdk_probe.exe)
+    (run %{exe:../test/filter_output.exe})))))
+
+(rule
+ (alias runtest)
+ (action
+  (diff sdk_probe.expected sdk_probe.actual)))

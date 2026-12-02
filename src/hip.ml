@@ -28,6 +28,10 @@ let check message status =
   (match !hip_call_hook with None -> () | Some callback -> callback ~message ~status);
   if status <> HIP_SUCCESS then raise @@ Hip_error { status; message }
 
+exception Library_not_found = Hipjit_loader.Library_not_found
+
+let library_available () = Hipjit_loader.available Hip_ffi.C.library
+
 let check_freed ~func args =
   List.iter (fun (arg, freed) -> if Atomic.get freed then raise @@ Use_after_free { func; arg }) args
 
@@ -344,6 +348,8 @@ module Provenance = struct
       components
 
   let loaded_libraries () =
+    ignore (Hipjit_loader.available Hip_ffi.C.library : bool);
+    ignore (Hipjit_loader.available Hiprtc_ffi.C.library : bool);
     let seen = Hashtbl.create 16 in
     List.rev (all_loaded_libraries ())
     |> List.filter_map (fun path ->

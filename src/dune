@@ -2,7 +2,7 @@
  (public_name hipjit.hiprtc)
  (name hiprtc)
  (modules hiprtc)
- (libraries hiprtc_ffi sexplib0))
+ (libraries hipjit_loader hiprtc_ffi sexplib0))
 
 (library
  (public_name hipjit.hip)
@@ -11,4 +11,4 @@
  (foreign_stubs
   (language c)
   (names hipjit_provenance_stubs))
- (libraries hip_ffi hiprtc sexplib0))
+ (libraries hipjit_loader hip_ffi hiprtc_ffi hiprtc sexplib0))
