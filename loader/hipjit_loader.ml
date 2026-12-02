@@ -61,7 +61,25 @@ let version_dirs parent =
       |> List.sort (fun (a, _) (b, _) -> compare b a)
       |> List.map snd
 
-(* The SDK directories to search, in order, duplicates removed. *)
+(* [dirs] made absolute (loading with the library's directory searched first takes an absolute
+   path), in order, duplicates removed. *)
+let absolute_unique dirs =
+  let key d =
+    let d = if Sys.win32 then String.lowercase_ascii d else d in
+    String.map (function '\\' -> '/' | c -> c) d
+  in
+  let seen = Hashtbl.create 8 in
+  List.filter_map
+    (fun d ->
+      let d = if Filename.is_relative d then Filename.concat (Sys.getcwd ()) d else d in
+      let k = key d in
+      if Hashtbl.mem seen k then None
+      else (
+        Hashtbl.add seen k ();
+        Some d))
+    dirs
+
+(* The SDK directories to search, in order. *)
 let sdk_dirs () =
   let prefixes = List.filter_map Fun.id [ getenv_nonempty "HIP_PATH"; Some build_hip_path ] in
   let dirs =
@@ -76,24 +94,13 @@ let sdk_dirs () =
         (version_dirs (Filename.concat (Filename.concat program_files "AMD") "ROCm"))
     else List.concat_map (fun p -> [ Filename.concat p "lib"; Filename.concat p "lib64" ]) prefixes
   in
-  let key d =
-    let d = if Sys.win32 then String.lowercase_ascii d else d in
-    String.map (function '\\' -> '/' | c -> c) d
-  in
-  let seen = Hashtbl.create 8 in
-  List.filter
-    (fun d ->
-      let k = key d in
-      if Hashtbl.mem seen k then false
-      else (
-        Hashtbl.add seen k ();
-        true))
-    dirs
+  absolute_unique dirs
 
-(* Candidate files for [spec] in [dir], in the order to try them. *)
+(* Candidate files for [spec] in [dir]: the exact file name, and the compatible ones in the order
+   to try them. *)
 let in_dir spec dir =
   match Sys.readdir dir with
-  | exception Sys_error _ -> []
+  | exception Sys_error _ -> ([], [])
   | names ->
       (* Windows file names are case-insensitive. *)
       let norm n = if Sys.win32 then String.lowercase_ascii n else n in
@@ -109,7 +116,7 @@ let in_dir spec dir =
         |> List.sort (fun (a, _) (b, _) -> compare b a)
         |> List.map snd
       in
-      List.map (Filename.concat dir) (exact @ others)
+      (List.map (Filename.concat dir) exact, List.map (Filename.concat dir) others)
 
 let preload_next_to spec dir =
   match Sys.readdir dir with
@@ -130,7 +137,35 @@ let load spec =
         attempts := (file, why) :: !attempts;
         None
   in
-  let system () = attempt ~from_dir:false spec.file in
+  (* The system's search for the exact file name; on Windows, where the name carries a minor
+     version, then the compatible files in the PATH directories (the system's search for a bare
+     name cannot match a pattern). *)
+  let system () =
+    match attempt ~from_dir:false spec.file with
+    | Some _ as found -> found
+    | None when not Sys.win32 -> None
+    | None ->
+        let path_dirs =
+          match getenv_nonempty "PATH" with
+          | None -> []
+          | Some p -> List.filter (fun d -> d <> "") (String.split_on_char ';' p)
+        in
+        List.fold_left
+          (fun found dir ->
+            match found with
+            | Some _ -> found
+            | None ->
+                let found =
+                  List.fold_left
+                    (fun found file ->
+                      match found with Some _ -> found | None -> attempt ~from_dir:true file)
+                    None (snd (in_dir spec dir))
+                in
+                if found <> None then preload_next_to spec dir;
+                found)
+          None
+          (List.filter is_dir (absolute_unique path_dirs))
+  in
   let dirs () =
     List.fold_left
       (fun found dir ->
@@ -138,7 +173,7 @@ let load spec =
         | Some _ -> found
         | None when not (is_dir dir) -> None
         | None -> (
-            match in_dir spec dir with
+            match (fun (exact, others) -> exact @ others) (in_dir spec dir) with
             | [] ->
                 attempts := (dir, "no " ^ spec.file ^ " or compatible library") :: !attempts;
                 None
