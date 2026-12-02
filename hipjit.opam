@@ -43,5 +43,5 @@ build-env: [
   [ HIPJIT_NO_GPU = "true" ]
 ]
 post-messages: [
-  "hipjit needs the AMD HIP runtime and hiprtc libraries at build and run time; these are provided through the conf-hip package, which resolves the SDK, exports HIP_PATH, and puts the SDK's bin directory on PATH via opam's environment. Load the opam environment -- e.g. `eval $(opam env)`, or its PowerShell equivalent -- so the amdhip64/hiprtc libraries are found."
+  "hipjit loads the AMD HIP runtime and hiprtc libraries at first use, looking in HIP_PATH, then in the SDK it was built against, then the system's search; an executable linking hipjit starts even where they are missing (HIP calls then raise Hip.Library_not_found). After upgrading the SDK to a new major version, rebuild: opam reinstall conf-hip-config."
 ]

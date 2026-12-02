@@ -11,31 +11,12 @@
  (name filter_output)
  (modules filter_output))
 
-; On Windows, the HIP runtime and hiprtc DLLs live in the HIP SDK's bin
-; directory, which is not necessarily on PATH. HIP_PATH (the no-spaces junction)
-; is exported by the conf-hip opam package. The filter drops the banner line that
-; amdhip64_*.dll prints to stdout when it loads.
+; hipjit finds the HIP libraries itself (see Hipjit_loader), so the rules set no PATH. The
+; filter drops the banner line that amdhip64_*.dll prints to stdout when it loads.
 
 (rule
  (enabled_if
-  (and
-   (= %{os_type} Win32)
-   (<> %{env:HIPJIT_NO_GPU=false} true)))
- (action
-  (setenv
-   PATH
-   "%{env:HIP_PATH=/opt/rocm}/bin;%{env:PATH=}"
-   (with-stdout-to
-    saxpy.actual
-    (pipe-stdout
-     (run ./saxpy.exe)
-     (run ./filter_output.exe))))))
-
-(rule
- (enabled_if
-  (and
-   (<> %{os_type} Win32)
-   (<> %{env:HIPJIT_NO_GPU=false} true)))
+  (<> %{env:HIPJIT_NO_GPU=false} true))
  (action
   (with-stdout-to
    saxpy.actual
@@ -59,24 +40,7 @@
 
 (rule
  (enabled_if
-  (and
-   (= %{os_type} Win32)
-   (<> %{env:HIPJIT_NO_GPU=false} true)))
- (action
-  (setenv
-   PATH
-   "%{env:HIP_PATH=/opt/rocm}/bin;%{env:PATH=}"
-   (with-stdout-to
-    test_graphs.actual
-    (pipe-stdout
-     (run ./test_graphs.exe)
-     (run ./filter_output.exe))))))
-
-(rule
- (enabled_if
-  (and
-   (<> %{os_type} Win32)
-   (<> %{env:HIPJIT_NO_GPU=false} true)))
+  (<> %{env:HIPJIT_NO_GPU=false} true))
  (action
   (with-stdout-to
    test_graphs.actual
@@ -100,24 +64,7 @@
 
 (rule
  (enabled_if
-  (and
-   (= %{os_type} Win32)
-   (<> %{env:HIPJIT_NO_GPU=false} true)))
- (action
-  (setenv
-   PATH
-   "%{env:HIP_PATH=/opt/rocm}/bin;%{env:PATH=}"
-   (with-stdout-to
-    test_provenance.actual
-    (pipe-stdout
-     (run ./test_provenance.exe)
-     (run ./filter_output.exe))))))
-
-(rule
- (enabled_if
-  (and
-   (<> %{os_type} Win32)
-   (<> %{env:HIPJIT_NO_GPU=false} true)))
+  (<> %{env:HIPJIT_NO_GPU=false} true))
  (action
   (with-stdout-to
    test_provenance.actual

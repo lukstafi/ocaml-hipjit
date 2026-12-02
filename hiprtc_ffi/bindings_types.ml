@@ -45,6 +45,10 @@ let sexp_of_hiprtc_result = function
         [ Sexplib0.Sexp.Atom "HIPRTC_ERROR_UNCATEGORIZED"; Sexplib0.Sexp.Atom (Int64.to_string i64) ]
 
 module Types (T : Ctypes.TYPE) = struct
+  (* The HIP version of the headers hipjit is built against: the loader accepts only a library of
+     the same major version (see Hipjit_loader). *)
+  let hip_version_major = T.constant "HIP_VERSION_MAJOR" T.int
+  let hip_version_minor = T.constant "HIP_VERSION_MINOR" T.int
   let hiprtc_success = T.constant "HIPRTC_SUCCESS" T.int64_t
   let hiprtc_error_out_of_memory = T.constant "HIPRTC_ERROR_OUT_OF_MEMORY" T.int64_t
 

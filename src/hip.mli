@@ -29,6 +29,26 @@ exception Hip_error of { status : result; message : string }
 exception Use_after_free of { func : string; arg : string }
 (** Raised when a {!Deviceptr.t} is used after {!Deviceptr.mem_free} / {!Stream.mem_free}. *)
 
+exception
+  Library_not_found of {
+    library : string;  (** E.g. ["the HIP runtime (amdhip64)"]. *)
+    built_against : string;  (** The HIP version hipjit was built against, e.g. ["7.1"]. *)
+    attempts : (string * string) list;
+        (** Each location tried, with why it did not work; in search order. *)
+  }
+(** hipjit does not link the HIP runtime: it loads it on the first call that needs it, so an
+    executable linking hipjit starts whether or not the runtime is installed. When it cannot be
+    found, that call raises [Library_not_found] (the same exception as
+    {!Hiprtc.Library_not_found}; it has a registered printer). Search order: on Windows the
+    system's DLL search first (the display driver installs the runtime in [System32]); then the
+    SDK named by [HIP_PATH] at run time, the SDK hipjit was built against, on Windows every
+    [%ProgramFiles%\AMD\ROCm\<version>], and the system's default search. Only a runtime of the
+    major HIP version hipjit was built against is accepted. See {!Hipjit_loader}. *)
+
+val library_available : unit -> bool
+(** Whether the HIP runtime library can be loaded (loading it if not loaded yet). Never raises.
+    Says nothing about devices: see {!init} and {!Device.get_count}. *)
+
 val is_success : result -> bool
 
 val error_name : result -> string
@@ -189,8 +209,11 @@ module Provenance : sig
       Windows: [EnumProcessModules]), sorted by component. This reports what the loader selected,
       not what a search path suggests.
 
-      NOTE: some components are loaded lazily -- hiprtc loads comgr (and through it LLVM) on the
-      first compilation -- so query this after the first compilation to observe the full set. *)
+      hipjit loads the HIP runtime and hiprtc at their first use; this function first loads both
+      (when they can be found), so that they are reported whatever was called before.
+
+      NOTE: other components are loaded lazily too -- hiprtc loads comgr (and through it LLVM) on
+      the first compilation -- so query this after the first compilation to observe the full set. *)
 
   val all_loaded_libraries : unit -> string list
   (** All shared objects mapped into the process, unfiltered. *)

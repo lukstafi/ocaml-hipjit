@@ -16,6 +16,21 @@ exception Hiprtc_error of { status : result; message : string }
     snake-case variant of the offending hiprtc function name (see {!Hiprtc_ffi.Bindings.Functions}
     for the direct function bindings). *)
 
+exception
+  Library_not_found of {
+    library : string;
+    built_against : string;
+    attempts : (string * string) list;
+  }
+(** hipjit does not link hiprtc: it loads it on the first call that needs it, so an executable
+    linking hipjit starts whether or not hiprtc is installed. When it cannot be found, that call
+    raises [Library_not_found] (the same exception as {!Hip.Library_not_found}, whose
+    documentation gives the search order). On Windows any hiprtc of the same major HIP version is
+    accepted ([hiprtc<MM><mm>.dll]), preferring the minor version hipjit was built against. *)
+
+val library_available : unit -> bool
+(** Whether hiprtc can be loaded (loading it if not loaded yet). Never raises. *)
+
 val is_success : result -> bool
 
 val error_string : result -> string

@@ -1,0 +1,4 @@
+; Build-time tool: see gen_symbols.ml.
+
+(executable
+ (name gen_symbols))

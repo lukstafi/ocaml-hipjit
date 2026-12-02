@@ -1,0 +1,34 @@
+; Loads the HIP runtime and hiprtc shared libraries at first use (see hipjit_loader.mli), so that
+; an executable linking hipjit starts whether or not they can be found.
+
+(rule
+ (action
+  (with-stdout-to
+   build_config.ml
+   (echo "let hip_path = {hip_path|%{env:HIP_PATH=/opt/rocm}|hip_path}\n"))))
+
+(rule
+ (enabled_if
+  (<> %{os_type} Win32))
+ (action
+  (with-stdout-to
+   dl_flags.sexp
+   (echo "(-ldl)"))))
+
+(rule
+ (enabled_if
+  (= %{os_type} Win32))
+ (action
+  (with-stdout-to
+   dl_flags.sexp
+   (echo "()"))))
+
+(library
+ (public_name hipjit.loader)
+ (name hipjit_loader)
+ (libraries ctypes ctypes.foreign threads.posix)
+ (foreign_stubs
+  (language c)
+  (names hipjit_loader_stubs))
+ (c_library_flags
+  (:include dl_flags.sexp)))

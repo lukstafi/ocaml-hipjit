@@ -17,6 +17,10 @@ let error_printer = function
   | _ -> None
 
 let () = Printexc.register_printer error_printer
+
+exception Library_not_found = Hipjit_loader.Library_not_found
+
+let library_available () = Hipjit_loader.available Hiprtc_ffi.C.library
 let is_success = function HIPRTC_SUCCESS -> true | _ -> false
 
 let error_string status = Hiprtc_funs.hiprtc_get_error_string status

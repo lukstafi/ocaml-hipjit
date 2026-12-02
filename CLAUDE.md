@@ -6,11 +6,28 @@ Bindings to AMD HIP (`amdhip64`) and hiprtc, deliberately mirroring
 
 ## Layout
 
-- `hip_ffi/`, `hiprtc_ffi/`: low-level FFI via the dune `ctypes` stanza (build-time stub
-  generation, no pkg-config). Each has `bindings_types.ml` (a `Types (T : Ctypes.TYPE)` functor:
-  enums via `T.constant` + `T.enum` with an `*_UNCATEGORIZED of int64` catch-all, plus a partial
-  binding of `hipDeviceProp_t`) and `bindings.ml` (a `Functions (F : Ctypes.FOREIGN)` functor).
-  Consumers use `Hip_ffi.C.Functions` and `Hip_ffi.Types_generated`.
+- `hip_ffi/`, `hiprtc_ffi/`: low-level FFI. Types via the dune `ctypes` stanza
+  (`type_description` only: generated from the headers, nothing linked, no pkg-config);
+  `bindings_types.ml` is a `Types (T : Ctypes.TYPE)` functor (enums via `T.constant` + `T.enum`
+  with an `*_UNCATEGORIZED of int64` catch-all, a partial binding of `hipDeviceProp_t`, and
+  `HIP_VERSION_MAJOR/MINOR`). Functions: `bindings.ml` is a `Functions (F : Ctypes.FOREIGN)`
+  functor, instantiated by the hand-written `c.ml` with `Hipjit_loader.Foreign`, which resolves
+  each symbol at its first call through libffi. Consumers use `Hip_ffi.C.Functions` and
+  `Hip_ffi.Types_generated`.
+- `loader/` (`hipjit.loader`, `Hipjit_loader`): loads `amdhip64` / `hiprtc` at first use (never
+  linked: an executable linking hipjit must start without them -- OCANNL links hipjit for an
+  optional backend, ahrefs/ocannl#1349). Search: Windows system DLL search first for the runtime
+  only (driver's System32 copy), then runtime `HIP_PATH`, the build-time `HIP_PATH` (baked into
+  `Build_config`; on Windows the conf-hip-config junction), on Windows every
+  `%ProgramFiles%\AMD\ROCm\<ver>\bin` newest first, then the system's default search. Accepts only
+  the build's HIP major (struct layouts); on Windows any `hiprtc<MM><mm>.dll` minor. Loads by full
+  path with `LOAD_WITH_ALTERED_SEARCH_PATH` (sibling imports: hiprtc-builtins, rocm_kpack) and
+  preloads sibling `amd_comgr*.dll` (the stack loads comgr by bare name, which matches an
+  already-loaded module). Failure: `Library_not_found` (re-exported by `Hip`/`Hiprtc`), not cached.
+- `gen_symbols/`: build-time tool writing each ffi library's `symbols.c`, mapping every
+  `F.foreign "name"` in `bindings.ml` to the symbol the headers declare (`#name` after macro
+  expansion): HIP 6+ `#define hipGetDeviceProperties hipGetDevicePropertiesR0600`, and a `dlsym`
+  of the plain name returns the old-layout function. Any new binding is covered automatically.
 - `src/`: the public API. `Hiprtc` mirrors `Nvrtc` (difference: hiprtc emits a binary code object,
   so `compile_to_code`; hiprtc's built-in headers cover only the runtime basics, so headers such
   as `hip/hip_fp16.h` need `-I<HIP_PATH>/include` except under a `/usr` install).
@@ -53,9 +70,9 @@ there they must be pinned from that checkout (see README). Their two-layer split
   (the HIP-specific addition: AMD's Windows installer, unlike NVIDIA's, does not put the SDK bin on
   PATH, and the hiprtc DLLs live there).
 
-So `HIP_PATH` (the junction) is present in the opam environment at both build and run time. The ffi
-dune files read `%{env:HIP_PATH}/include|lib|lib64` for `-I`/`-L`; Windows links
-`amdhip64.lib`/`hiprtc.lib`, Unix `-lamdhip64`/`-lhiprtc`. `-D__HIP_PLATFORM_AMD__` is required.
+So `HIP_PATH` (the junction) is present in the opam environment at build time; at run time the
+loader no longer needs it (nor `PATH`). The ffi dune files read `%{env:HIP_PATH}/include` for `-I`;
+nothing links the HIP libraries. `-D__HIP_PLATFORM_AMD__` is required.
 GCC >= 14 needs `-Wno-incompatible-pointer-types` (ctypes cannot express `const`). Building from a
 clone requires the opam environment loaded (`eval $(opam env)`) so `HIP_PATH` is set.
 
@@ -91,8 +108,10 @@ the multi-GB `rocm-llvm`; ROCm 6.4 on OCaml 4.13, 7.2 on 5.4); Ubuntu 26.04's di
 under `/usr` in a container; Windows with a cached subset of TheRock's tarball unpacked under
 `C:\Program Files\AMD\ROCm\7.14` (exercises the directory scan and the junction). The conf
 packages are pinned from `lukstafi/opam-repository` branch `hipjit-0.3.0` until they are in
-opam-repository. AMD's packages do not register `/opt/rocm/lib` with the loader, so Unix links
-embed `-Wl,-rpath,<HIP_PATH>/lib` (`hip-lib.txt` / `hiprtc-lib.txt`, read with `%{read-lines:}`).
+opam-repository. AMD's packages do not register `/opt/rocm/lib` with the loader, which is why the
+loader searches the build-time SDK. `.github/scripts/sdk-probe.sh` (AMD-package and Windows jobs)
+runs `test_no_device/sdk_probe` with `HIP_PATH` unset and the SDK off `PATH` (must still find and
+compile), then with the SDK directory moved away (must start; hiprtc raises `Library_not_found`).
 
 - `test_no_device/`: no GPU needed (pass in opam's sandbox and on CI). `saxpy_code`: hiprtc only,
   incl. header tracking through a fresh `-I` directory whose name contains a space; every compile
@@ -100,11 +119,12 @@ embed `-Wl,-rpath,<HIP_PATH>/lib` (`hip-lib.txt` / `hiprtc-lib.txt`, read with `
   when none is visible). `provenance_no_device`: loaded libraries and driver identity, never
   calling `hipInit`.
 - Stay compatible with the declared minimum OCaml (4.13): no `In_channel`/`Out_channel`.
-- `test/`: GPU tests, skipped when `HIPJIT_NO_GPU=true`. On Windows the run rules prepend
-  `<hip>/bin` to PATH (hiprtc DLLs live there; the HIP runtime itself loads from the driver's
-  System32 copy) and pipe through `filter_output.exe` to drop the `HIP Library Path:` banner that
-  `amdhip64_*.dll` prints to stdout on load.
+- `test_no_device/loader_search`: the loader's search order and failure on a fake library (empty
+  files under a `HIP_PATH` the test sets). `sdk_probe`: both libraries found, a header-free compile.
+- `test/`: GPU tests, skipped when `HIPJIT_NO_GPU=true`. Run rules pipe through
+  `filter_output.exe` to drop the `HIP Library Path:` banner that `amdhip64_*.dll` prints to stdout
+  on load; they set no PATH (the loader finds the SDK).
 - `test/test_provenance.ml` prints only machine-independent facts; run it with
   `HIPJIT_SHOW_PROVENANCE=true` to dump the actual libraries, driver and firmware values.
-- `dune test` requires the hiprtc DLLs to be locatable; the GPU saxpy test verifies compile →
-  load → launch → copy-back end to end.
+- The GPU saxpy test verifies compile → load → launch → copy-back end to end; its device
+  attributes check (`gcnArchName`) catches a wrong `hipGetDeviceProperties` symbol.

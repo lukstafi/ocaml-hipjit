@@ -7,7 +7,8 @@ name: ci
 # AMD GPU (`dune test`).
 #
 # Each job also exercises SDK discovery: the conf-hip-config / conf-hip opam packages resolve the
-# SDK (no HIP_PATH is set), and the build reads the HIP_PATH that conf-hip exports.
+# SDK (no HIP_PATH is set), and the build reads the HIP_PATH that conf-hip exports. The AMD-package
+# and Windows jobs also check hipjit's run-time library search (.github/scripts/sdk-probe.sh).
 
 on:
   push:
@@ -79,6 +80,9 @@ jobs:
           opam exec -- sh -c 'echo "HIP_PATH=$HIP_PATH"'
       - run: opam exec -- dune build
       - run: opam exec -- dune test
+      # hipjit loads the HIP libraries at first use: found outside the opam environment (through
+      # the SDK it was built against), and an executable starts with the SDK gone.
+      - run: opam exec -- sh .github/scripts/sdk-probe.sh /opt/rocm sudo
       # Install through opam too, as a user would (runs test_no_device inside opam's build).
       - run: opam install -y . --with-test
 
@@ -202,3 +206,7 @@ jobs:
           opam exec -- sh -c 'echo "HIP_PATH=$HIP_PATH"; echo "PATH=$PATH"'
       - run: opam exec -- dune build
       - run: opam exec -- dune test
+      # hipjit loads the HIP libraries at first use: found with the SDK off PATH (through the
+      # conf-hip-config junction it was built against), and an executable starts with the SDK gone
+      # (ahrefs/ocannl#1349).
+      - run: opam exec -- sh .github/scripts/sdk-probe.sh "/cygdrive/c/Program Files/AMD/ROCm/7.14"
