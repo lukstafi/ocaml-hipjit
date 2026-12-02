@@ -16,6 +16,45 @@
 #include <dlfcn.h>
 #endif
 
+#if !defined(_WIN32) && defined(__GLIBC__)
+#include <pthread.h>
+
+/* glibc's own stdout and stderr streams: the values of [stdout] / [stderr] until a program
+   assigns those variables (glibc lets it). */
+extern FILE _IO_2_1_stdout_, _IO_2_1_stderr_;
+
+/* Serializes the swap in hipjit_dl_open, so that two loads cannot restore each other's value. */
+static pthread_mutex_t std_streams_lock = PTHREAD_MUTEX_INITIALIZER;
+
+/* Loads [file] while [stdout] and [stderr] are glibc's own streams, as they were when the HIP
+   libraries were linked and so initialized before [main]. The HIP runtime (ROCclr) copies
+   [stderr] into its log stream at static initialization, and its exit handler fcloses that copy
+   when it no longer equals [stderr]. Loaded at first use instead, it would copy a stream the
+   program put in [stderr] by then and, if the program replaced it again later, free that stream
+   at exit while the program still uses it: heap corruption, typically reported by glibc as
+   "corrupted double-linked list" in a later destructor (OCANNL, which redirects the C stderr
+   twice). Linked, it copied and closed glibc's own static stream, which nothing frees.
+   A thread other than the caller that reads [stdout] / [stderr] while the library loads gets
+   glibc's stream; only the constructors run here are meant to. */
+static void *dlopen_with_std_streams(const char *file, int flags) {
+  void *handle;
+  FILE *out, *err;
+  pthread_mutex_lock(&std_streams_lock);
+  out = stdout;
+  err = stderr;
+  stdout = &_IO_2_1_stdout_;
+  stderr = &_IO_2_1_stderr_;
+  handle = dlopen(file, flags);
+  stdout = out;
+  stderr = err;
+  pthread_mutex_unlock(&std_streams_lock);
+  return handle;
+}
+#elif !defined(_WIN32)
+/* Elsewhere [stdout] / [stderr] cannot be assigned (musl declares them const). */
+#define dlopen_with_std_streams dlopen
+#endif
+
 /* hipjit_dl_open : string -> bool -> nativeint. The flag says the argument is a path to load with
    its own directory searched first for its dependencies (rather than a bare file name for the
    system's default search). Raises Failure with the system loader's message. */
@@ -61,7 +100,7 @@ value hipjit_dl_open(value v_file, value v_from_dir) {
   }
 #else
   (void)v_from_dir;
-  handle = dlopen(String_val(v_file), RTLD_LAZY | RTLD_LOCAL);
+  handle = dlopen_with_std_streams(String_val(v_file), RTLD_LAZY | RTLD_LOCAL);
   if (handle == NULL) {
     const char *err = dlerror();
     caml_failwith(err != NULL ? err : "dlopen failed");

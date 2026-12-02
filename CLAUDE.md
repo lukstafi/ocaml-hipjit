@@ -24,6 +24,12 @@ Bindings to AMD HIP (`amdhip64`) and hiprtc, deliberately mirroring
   path with `LOAD_WITH_ALTERED_SEARCH_PATH` (sibling imports: hiprtc-builtins, rocm_kpack) and
   preloads sibling `amd_comgr*.dll` (the stack loads comgr by bare name, which matches an
   already-loaded module). Failure: `Library_not_found` (re-exported by `Hip`/`Hiprtc`), not cached.
+  On glibc, `dlopen` runs with `stdout`/`stderr` temporarily set to glibc's own streams
+  (`_IO_2_1_stderr_`, under a C mutex): ROCclr copies `stderr` at static init and its exit handler
+  `fclose`s the copy if `stderr` changed since, so a stream the program installed before the first
+  HIP call (OCANNL redirects the C stderr) would be freed at exit while in use -> heap corruption
+  (0.3.0.2). Loading at first use runs static initializers in the program's current state, not
+  the startup state they were written for: suspect that first for any new 0.2.0-vs-0.3 difference.
 - `gen_symbols/`: build-time tool writing each ffi library's `symbols.c`, mapping every
   `F.foreign "name"` in `bindings.ml` to the symbol the headers declare (`#name` after macro
   expansion): HIP 6+ `#define hipGetDeviceProperties hipGetDevicePropertiesR0600`, and a `dlsym`
@@ -132,5 +138,8 @@ compile), then with the SDK directory moved away (must start; hiprtc raises `Lib
   on load; they set no PATH (the loader finds the SDK).
 - `test/test_provenance.ml` prints only machine-independent facts; run it with
   `HIPJIT_SHOW_PROVENANCE=true` to dump the actual libraries, driver and firmware values.
+- `test/std_streams` (GPU: the `fclose` needs `hipInit`): installs a `fopencookie` C stderr,
+  initializes HIP, restores glibc's stream; an extra output line means the runtime closed the
+  program's stream at exit.
 - The GPU saxpy test verifies compile → load → launch → copy-back end to end; its device
   attributes check (`gcnArchName`) catches a wrong `hipGetDeviceProperties` symbol.
