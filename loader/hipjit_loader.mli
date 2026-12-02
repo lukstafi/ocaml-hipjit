@@ -70,6 +70,12 @@ val loaded_from : t -> string option
 (** The file the library was loaded from (a bare file name when the system's search found it),
     once loaded. *)
 
+val missing_symbols : t -> string list -> string list
+(** [missing_symbols t names]: the API function names among [names] whose exported symbol
+    ([spec.symbol name]) the library does not export, in the order given. Loads the library but
+    calls nothing in it: for checking every binding without a device.
+    @raise Library_not_found *)
+
 (** Bindings whose foreign functions resolve their symbol, loading the library if need be, at
     their first call. A missing symbol raises [Failure] at that call. *)
 module Foreign (_ : sig

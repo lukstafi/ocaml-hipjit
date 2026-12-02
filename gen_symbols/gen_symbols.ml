@@ -1,11 +1,14 @@
 (* gen_symbols <C function name> <header> <bindings.ml>
 
-   Writes a C stub mapping each API function bound in bindings.ml (by [F.foreign "name"]) to the
+   Writes C stubs mapping each API function bound in bindings.ml (by [F.foreign "name"]) to the
    symbol the header actually declares under that name. HIP's headers rename some functions with
    object-like macros -- from HIP 6, [#define hipGetDeviceProperties hipGetDevicePropertiesR0600],
    whose structure argument has a different layout -- which a linked call picks up through the
    preprocessor but a symbol lookup by the plain name would not. Stringifying the name after macro
-   expansion recovers the symbol, with no linking. *)
+   expansion recovers the symbol, with no linking.
+
+   Two stubs: <C function name> maps one name, and <C function name>_table lists every pair, so
+   that a test can check that the loaded library exports each bound symbol without calling it. *)
 
 let read_file file =
   let ic = open_in_bin file in
@@ -55,5 +58,26 @@ value %s(value v_name) {
       CAMLreturn(caml_copy_string(symbols[i][1]));
   CAMLreturn(v_name);
 }
+
+/* %s_table : unit -> (string * string) list; (API name, exported symbol), sorted by API name. */
+value %s_table(value v_unit) {
+  CAMLparam1(v_unit);
+  CAMLlocal5(list, cell, pair, name, symbol);
+  size_t i = sizeof symbols / sizeof symbols[0];
+  (void)v_unit;
+  list = Val_emptylist;
+  while (i-- > 0) {
+    name = caml_copy_string(symbols[i][0]);
+    symbol = caml_copy_string(symbols[i][1]);
+    pair = caml_alloc_tuple(2);
+    Store_field(pair, 0, name);
+    Store_field(pair, 1, symbol);
+    cell = caml_alloc_tuple(2); /* A cons cell: tag 0, head and tail. */
+    Store_field(cell, 0, pair);
+    Store_field(cell, 1, list);
+    list = cell;
+  }
+  CAMLreturn(list);
+}
 |}
-    fn fn
+    fn fn fn fn

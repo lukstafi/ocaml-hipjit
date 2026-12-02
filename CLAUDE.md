@@ -27,7 +27,8 @@ Bindings to AMD HIP (`amdhip64`) and hiprtc, deliberately mirroring
 - `gen_symbols/`: build-time tool writing each ffi library's `symbols.c`, mapping every
   `F.foreign "name"` in `bindings.ml` to the symbol the headers declare (`#name` after macro
   expansion): HIP 6+ `#define hipGetDeviceProperties hipGetDevicePropertiesR0600`, and a `dlsym`
-  of the plain name returns the old-layout function. Any new binding is covered automatically.
+  of the plain name returns the old-layout function. Any new binding is covered automatically
+  (`C.symbol`), and listed by `C.symbol_table` for `test_no_device/bound_symbols`.
 - `src/`: the public API. `Hiprtc` mirrors `Nvrtc` (difference: hiprtc emits a binary code object,
   so `compile_to_code`; hiprtc's built-in headers cover only the runtime basics, so headers such
   as `hip/hip_fp16.h` need `-I<HIP_PATH>/include` except under a `/usr` install).
@@ -119,6 +120,11 @@ compile), then with the SDK directory moved away (must start; hiprtc raises `Lib
   when none is visible). `provenance_no_device`: loaded libraries and driver identity, never
   calling `hipInit`.
 - Stay compatible with the declared minimum OCaml (4.13): no `In_channel`/`Out_channel`.
+- `test_no_device/bound_symbols`: looks up (never calls; no `hipInit`) the exported symbol of
+  every `F.foreign` in both `bindings.ml` files in the loaded library, via the `*_symbol_table`
+  stubs `gen_symbols` emits and `Hipjit_loader.missing_symbols`, and prints any that are missing
+  -- the link-time check lost with run-time loading. Also checks `hipGetDeviceProperties` maps to
+  its `R0600` symbol on HIP 6+.
 - `test_no_device/loader_search`: the loader's search order and failure on a fake library (empty
   files under a `HIP_PATH` the test sets). `sdk_probe`: both libraries found, a header-free compile.
 - `test/`: GPU tests, skipped when `HIPJIT_NO_GPU=true`. Run rules pipe through

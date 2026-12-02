@@ -25,6 +25,9 @@
   headers.
 - `Hip.Provenance.loaded_libraries` loads the HIP runtime and hiprtc first (when found), so that
   they are reported whatever was called before.
+- `Hipjit_loader.missing_symbols` checks that a library exports the symbols of given bindings
+  without calling them; the device-free test `test_no_device/bound_symbols` uses it on every
+  function bound for the HIP runtime and hiprtc, restoring the guarantee linking used to give.
 
 ## [0.3.0] 2026-12-01
 

@@ -1,0 +1,5 @@
+HIP runtime: some bindings
+HIP runtime: missing: none
+hiprtc: some bindings
+hiprtc: missing: none
+hipGetDeviceProperties symbol matches the HIP major version: true

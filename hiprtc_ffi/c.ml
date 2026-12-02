@@ -2,6 +2,9 @@ module Types = Types_generated
 
 external symbol : string -> string = "hipjit_hiprtc_symbol"
 
+(* Every function bound in bindings.ml, with its exported symbol: see gen_symbols.ml. *)
+external symbol_table : unit -> (string * string) list = "hipjit_hiprtc_symbol_table"
+
 let major = Types_generated.hip_version_major
 let minor = Types_generated.hip_version_minor
 
