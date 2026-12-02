@@ -219,6 +219,10 @@ let handle t = (get t).handle
 let available t = match get t with _ -> true | exception _ -> false
 let loaded_from t = Option.map (fun l -> l.from) (Atomic.get t.state)
 
+let missing_symbols t names =
+  let loaded = get t in
+  List.filter (fun name -> dl_sym loaded.handle (t.spec.symbol name) = 0n) names
+
 module Foreign (L : sig
   val library : t
 end) =

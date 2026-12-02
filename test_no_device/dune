@@ -81,3 +81,23 @@
  (alias runtest)
  (action
   (diff sdk_probe.expected sdk_probe.actual)))
+
+; Every bound function's symbol is exported by the loaded library (looked up, never called).
+
+(executable
+ (name bound_symbols)
+ (modules bound_symbols)
+ (libraries hipjit_loader hip_ffi hiprtc_ffi))
+
+(rule
+ (action
+  (with-stdout-to
+   bound_symbols.actual
+   (pipe-stdout
+    (run ./bound_symbols.exe)
+    (run %{exe:../test/filter_output.exe})))))
+
+(rule
+ (alias runtest)
+ (action
+  (diff bound_symbols.expected bound_symbols.actual)))
