@@ -31,8 +31,11 @@
      -D__HIP_PLATFORM_AMD__
      -I
      %{env:HIP_PATH=/opt/rocm}/include)))
+  ; hipjit_compat.h defines the hipJitOption enumerators an older SDK lacks (config/discover.ml).
   (headers
-   (include "hip/hip_runtime_api.h" "hip/hip_version.h"))
+   (preamble
+    "#include <hip/hip_runtime_api.h>\n#include <hip/hip_version.h>\n#include \"hipjit_compat.h\"\n"))
+  (deps hipjit_compat.h)
   (type_description
    (instance Types)
    (functor Bindings_types))
@@ -50,3 +53,15 @@
     hipjit_hip_symbol
     hip/hip_runtime_api.h
     %{dep:bindings.ml}))))
+
+; hipjit_compat.h: see config/discover.ml.
+
+(rule
+ (targets hipjit_compat.h)
+ (action
+  (run
+   %{exe:config/discover.exe}
+   -hip-include
+   %{env:HIP_PATH=/opt/rocm}/include
+   -o
+   %{targets})))

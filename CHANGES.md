@@ -2,10 +2,11 @@
 
 ## [0.3.0] 2026-12-01
 
-opam's `hipjit.0.3.0` is built from the tag `0.3.0.2` (2026-12-02). The tag `0.3.0.1` added the
+opam's `hipjit.0.3.0` is built from the tag `0.3.0.3` (2026-12-03). The tag `0.3.0.1` added the
 first five entries under Changed below: the HIP libraries are loaded at first use rather than
 linked, so that a program linking hipjit starts without them (#6). `0.3.0.2` adds the first entry
-under Fixed, for a heap corruption at exit that this loading caused.
+under Fixed, for a heap corruption at exit that this loading caused. `0.3.0.3` adds the second, for
+building against AMD's Windows HIP SDK 6.4.
 
 ### Added
 
@@ -73,6 +74,18 @@ under Fixed, for a heap corruption at exit that this loading caused.
   HIP libraries now load while `stdout` / `stderr` are glibc's own streams, as they were when the
   libraries were linked and initialized before `main` (Linux with glibc). New GPU test
   `test/std_streams`.
+- (tag `0.3.0.3`) hipjit builds against AMD's Windows HIP SDK 6.4, the newest Windows SDK for
+  RDNA2 GPUs and for Windows 10 (SDK 7.x dropped both). Its headers lack five `hipJitOption`
+  enumerators that Linux ROCm 6.4 and every 7.x SDK have (`PositionIndependentCode`,
+  `MinCTAPerSM`, `MaxThreadsPerBlock`, `IRtoISAOptExt`, `IRtoISAOptCountExt`), and the bindings
+  read every enumerator at build time. A build-time probe (`hip_ffi/config/discover.ml`) now
+  defines each missing one with the value newer SDKs give it, and checks that value against the
+  headers of every SDK that has it. With such an SDK, the corresponding `Hip.Module.jit_option`s
+  are passed to a runtime that predates them, and the Windows 6.4 runtime ignores them, as it does
+  most JIT options. The same holds for Linux ROCm 6.3 and older, whose headers have the same
+  short enum (the enumerators arrived with Linux ROCm 6.4). Verified on the Windows HIP SDK 6.4
+  (Radeon RX 7700S) and Linux ROCm 7.1 (Radeon 8060S), GPU tests included. New test
+  `test_no_device/compat_old_sdk`.
 - `test_no_device` now passes an explicit `--offload-arch`: without it hiprtc targets the current
   device and fails when none is visible (opam's build sandbox, CI). GPU tests are skipped under
   opam builds (`HIPJIT_NO_GPU=true` via `build-env`), since the sandbox hides `/dev/kfd`.

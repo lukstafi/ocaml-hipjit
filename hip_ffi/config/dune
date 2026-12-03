@@ -1,0 +1,5 @@
+; Build-time tool: see discover.ml.
+
+(executable
+ (name discover)
+ (libraries dune-configurator))
