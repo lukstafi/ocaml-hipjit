@@ -81,7 +81,8 @@ building against AMD's Windows HIP SDK 6.4.
   read every enumerator at build time. A build-time probe (`hip_ffi/config/discover.ml`) now
   defines each missing one with the value newer SDKs give it, and checks that value against the
   headers of every SDK that has it. With such an SDK, the corresponding `Hip.Module.jit_option`s
-  are passed to a runtime that predates them. Verified natively on the Windows HIP SDK 6.4
+  are passed to a runtime that predates them, and the Windows 6.4 runtime ignores them, as it does
+  most JIT options. Verified natively on the Windows HIP SDK 6.4
   (Radeon RX 7700S) and 7.1 (Radeon 8060S). New test `test_no_device/compat_old_sdk`.
 - `test_no_device` now passes an explicit `--offload-arch`: without it hiprtc targets the current
   device and fails when none is visible (opam's build sandbox, CI). GPU tests are skipped under
