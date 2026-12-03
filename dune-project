@@ -33,6 +33,7 @@
   (ctypes
    (>= 0.14.0))
   ctypes-foreign
+  dune-configurator
   sexplib0
   conf-hip
   (odoc :with-doc))

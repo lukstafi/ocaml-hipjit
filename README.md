@@ -36,7 +36,9 @@ Requirements:
   either AMD's packages under `/opt/rocm` or the distribution's (e.g. Ubuntu's `libamdhip64-dev`,
   under `/usr`); set `HIP_PATH` if the installation prefix is elsewhere.
 - **Windows**: install the [AMD HIP SDK](https://www.amd.com/en/developer/resources/rocm-hub/hip-sdk.html).
-  The installer sets the `HIP_PATH` environment variable.
+  The installer sets the `HIP_PATH` environment variable. Both the 6.4 SDK (the newest for RDNA2
+  GPUs and for Windows 10) and the 7.x SDKs are supported; with 6.4, the `Hip.Module.jit_option`s
+  it does not know are passed to the runtime as newer SDKs number them.
 
 SDK discovery is delegated to the `conf-hip` opam package (and its helper `conf-hip-config`), a
 dependency of `hipjit`, mirroring `conf-cuda` / `conf-cuda-config`. It resolves the SDK prefix

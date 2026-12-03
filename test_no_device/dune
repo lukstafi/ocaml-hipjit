@@ -101,3 +101,25 @@
  (alias runtest)
  (action
   (diff bound_symbols.expected bound_symbols.actual)))
+
+; compat_old_sdk: the header hip_ffi/config/discover.ml writes for an SDK whose headers lack the
+; newer hipJitOption enumerators (old_sdk_include: AMD's Windows HIP SDK 6.4), so that the
+; fallback path is checked on every build, not only against such an SDK. The real SDK's header
+; is hip_ffi's own hipjit_compat.h.
+
+(rule
+ (targets compat_old_sdk.actual)
+ (deps
+  (source_tree old_sdk_include))
+ (action
+  (run
+   %{exe:../hip_ffi/config/discover.exe}
+   -hip-include
+   old_sdk_include
+   -o
+   %{targets})))
+
+(rule
+ (alias runtest)
+ (action
+  (diff compat_old_sdk.expected compat_old_sdk.actual)))
