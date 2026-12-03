@@ -2,8 +2,8 @@
 
    The bindings read every enumerator at build time ([T.constant] in bindings_types.ml), so an
    enumerator missing from the headers is a compile error. AMD's Windows HIP SDK 6.4 (HIP
-   6.4.50101) ends hipJitOption at hipJitOptionFastCompile, without the enumerators below, which
-   Linux ROCm 6.4 and every 7.x SDK have. For such an SDK this defines each missing one as a macro
+   6.4.50101) ends hipJitOption at hipJitOptionFastCompile, without the enumerators below, as do
+   Linux ROCm 6.3 and older; they arrived with Linux ROCm 6.4 and every 7.x SDK has them. For such an SDK this defines each missing one as a macro
    with the value newer SDKs give it. Passing such an option to a runtime that predates it is then
    an error (or ignored) at run time, instead of hipjit failing to build.
 
