@@ -83,8 +83,9 @@ building against AMD's Windows HIP SDK 6.4.
   headers of every SDK that has it. With such an SDK, the corresponding `Hip.Module.jit_option`s
   are passed to a runtime that predates them, and the Windows 6.4 runtime ignores them, as it does
   most JIT options. The same holds for Linux ROCm 6.3 and older, whose headers have the same
-  short enum (the enumerators arrived with Linux ROCm 6.4). Verified natively on the Windows HIP SDK 6.4
-  (Radeon RX 7700S) and 7.1 (Radeon 8060S). New test `test_no_device/compat_old_sdk`.
+  short enum (the enumerators arrived with Linux ROCm 6.4). Verified on the Windows HIP SDK 6.4
+  (Radeon RX 7700S) and Linux ROCm 7.1 (Radeon 8060S), GPU tests included. New test
+  `test_no_device/compat_old_sdk`.
 - `test_no_device` now passes an explicit `--offload-arch`: without it hiprtc targets the current
   device and fails when none is visible (opam's build sandbox, CI). GPU tests are skipped under
   opam builds (`HIPJIT_NO_GPU=true` via `build-env`), since the sandbox hides `/dev/kfd`.
