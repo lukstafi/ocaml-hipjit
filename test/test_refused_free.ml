@@ -5,23 +5,22 @@ let with_hook hook f =
   hip_call_hook := Some hook;
   Fun.protect ~finally:(fun () -> hip_call_hook := previous) f
 
-let during_capture stream f =
-  Graph.begin_capture stream;
-  let result = f () in
+let end_capture stream =
   (* hipFree invalidates capture, whereas hipFreeAsync on another stream can leave it valid. *)
-  (match Graph.end_capture stream with
+  match Graph.end_capture stream with
   | graph -> Graph.destroy graph
   | exception Hip_error { status; _ }
-    when error_name status = "hipErrorStreamCaptureInvalidated" -> ());
-  result
+    when error_name status = "hipErrorStreamCaptureInvalidated" -> ()
+
+let expect_refusal message f =
+  match f () with
+  | () -> failwith (message ^ " succeeded during capture")
+  | exception (Hip_error { message = call; _ } as exn) when call = message -> exn
 
 let refuse capture message free ptr =
-  let refusal =
-    during_capture capture (fun () ->
-        match free ptr with
-        | () -> failwith (message ^ " succeeded during capture")
-        | exception (Hip_error { message = call; _ } as exn) when call = message -> exn)
-  in
+  Graph.begin_capture capture;
+  let refusal = expect_refusal message (fun () -> free ptr) in
+  end_capture capture;
   (* Keep the finalizer from retrying before capture ends. *)
   ignore (Sys.opaque_identity ptr);
   refusal
@@ -54,34 +53,37 @@ let test_retry capture message free ptr =
       | exception Use_after_free _ -> ())
 
 let test_finalizer capture message alloc free =
-  (* Keep the handle reachable until the hook and capture are in place. A second
-     finalizer saves it for cleanup if HIP refuses the allocator's finalizer too. *)
-  let pending = Atomic.make None and saved = ref None in
-  let prepare () =
-    let ptr = alloc () in
-    ignore (refuse capture message free ptr);
-    Gc.finalise (fun ptr -> saved := Some ptr) ptr;
-    Atomic.set pending (Some ptr)
-  in
   let calls = ref [] in
   let hook ~message:call ~status =
     if call = message then (
       calls := is_success status :: !calls;
       if is_success status then failwith (message ^ " finalizer hook raised"))
   in
-  let collect () =
-    with_hook hook (fun () ->
-        Atomic.set pending None;
-        Gc.full_major ())
+  with_hook hook (fun () ->
+      ignore (refuse capture message free (alloc ()));
+      Gc.full_major ());
+  if !calls <> [ true; false ] then failwith (message ^ " expected one successful finalizer retry");
+  (* Make the explicit free the last use. Its hook must still see a live wrapper.
+     A second finalizer saves the handle for cleanup after both refusals. *)
+  let saved = ref None in
+  let drop () =
+    let ptr = alloc () in
+    Gc.finalise (fun ptr -> saved := Some ptr) ptr;
+    Graph.begin_capture capture;
+    free ptr
   in
-  prepare ();
-  collect ();
-  if !calls <> [ true ] then failwith (message ^ " expected one successful finalizer retry");
-  saved := None;
+  let collect_in_hook ~message:call ~status =
+    hook ~message:call ~status;
+    if call = message && !calls = [ false ] then (
+      Gc.full_major ();
+      if Option.is_some !saved then failwith (message ^ " finalized during the hook"))
+  in
   calls := [];
-  prepare ();
-  during_capture capture collect;
-  if !calls <> [ false ] then failwith (message ^ " expected one refused finalizer retry");
+  with_hook collect_in_hook (fun () ->
+      ignore (expect_refusal message drop);
+      Gc.full_major ());
+  end_capture capture;
+  if !calls <> [ false; false ] then failwith (message ^ " expected one refused finalizer retry");
   let ptr = Option.get !saved in
   if Deviceptr.is_freed ptr then failwith (message ^ " finalizer refusal kept the flag set");
   free ptr

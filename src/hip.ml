@@ -716,14 +716,18 @@ module Deviceptr = struct
 
   let is_freed (Deviceptr { freed; _ }) = Atomic.get freed
 
-  let check_free freed message status =
+  let check_free (Deviceptr { freed; _ } as handle) message status =
     (* Publish the driver's decision before the hook, which can raise even on success. *)
     if not (is_success status) then Atomic.set freed false;
-    check message status
+    (* On the caller's last use the finalizer must neither consume its retry while the
+       flag is claimed nor race the hook that observes the refusal. *)
+    Fun.protect
+      ~finally:(fun () -> ignore (Sys.opaque_identity handle))
+      (fun () -> check message status)
 
-  let mem_free (Deviceptr { ptr; freed }) =
+  let mem_free (Deviceptr { ptr; freed } as handle) =
     if Atomic.compare_and_set freed false true then
-      check_free freed "hip_free" @@ Hip.hip_free @@ voidp_of_memptr ptr
+      check_free handle "hip_free" @@ Hip.hip_free @@ voidp_of_memptr ptr
 
   (* The finalizer can encounter the same refusal again. Neither a driver error nor a
      hook exception should escape into unrelated code that triggered collection. *)
@@ -978,9 +982,9 @@ module Stream = struct
 
   let sexp_of_t = sexp_of_stream
 
-  let mem_free stream (Deviceptr { ptr; freed }) =
+  let mem_free stream (Deviceptr { ptr; freed } as handle) =
     if Atomic.compare_and_set freed false true then
-      Deviceptr.check_free freed "hip_free_async"
+      Deviceptr.check_free handle "hip_free_async"
       @@ Hip.hip_free_async (voidp_of_memptr ptr) stream.stream
 
   let mem_alloc stream ~size_in_bytes =
