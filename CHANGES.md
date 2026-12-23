@@ -1,5 +1,14 @@
 # Changelog
 
+## [Unreleased]
+
+### Fixed
+
+- `Deviceptr.mem_free` and `Stream.mem_free` allow a retry when HIP returns an error.
+  Under exclusive access, the new `Deviceptr.is_freed` distinguishes a refusal from a hook
+  raising after success. Both allocation finalizers can retry a refused free and now
+  contain driver errors and hook exceptions.
+
 ## [0.3.0] 2026-12-01
 
 opam's `hipjit.0.3.0` is built from the tag `0.3.0.3` (2026-12-03). The tag `0.3.0.1` added the
