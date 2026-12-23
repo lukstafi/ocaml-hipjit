@@ -108,3 +108,14 @@
   (<> %{env:HIPJIT_NO_GPU=false} true))
  (action
   (diff std_streams.expected std_streams.actual)))
+
+(test
+ (name test_refused_free)
+ (modules test_refused_free)
+ (enabled_if
+  (<> %{env:HIPJIT_NO_GPU=false} true))
+ (libraries hip)
+ (action
+  (pipe-stdout
+   (run %{test})
+   (run ./filter_output.exe))))
