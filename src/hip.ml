@@ -714,16 +714,31 @@ module Deviceptr = struct
     let addr = string_of_memptr ptr in
     if Atomic.get freed then addr ^ "/FREED" else addr
 
-  let mem_free (Deviceptr { ptr; freed }) =
+  let is_freed (Deviceptr { freed; _ }) = Atomic.get freed
+
+  let check_free (Deviceptr { freed; _ } as handle) message status =
+    (* Publish the driver's decision before the hook, which can raise even on success. *)
+    if not (is_success status) then Atomic.set freed false;
+    (* On the caller's last use the finalizer must neither consume its retry while the
+       flag is claimed nor race the hook that observes the refusal. *)
+    Fun.protect
+      ~finally:(fun () -> ignore (Sys.opaque_identity handle))
+      (fun () -> check message status)
+
+  let mem_free (Deviceptr { ptr; freed } as handle) =
     if Atomic.compare_and_set freed false true then
-      check "hip_free" @@ Hip.hip_free @@ voidp_of_memptr ptr
+      check_free handle "hip_free" @@ Hip.hip_free @@ voidp_of_memptr ptr
+
+  (* The finalizer can encounter the same refusal again. Neither a driver error nor a
+     hook exception should escape into unrelated code that triggered collection. *)
+  let finalize_free free ptr = try free ptr with _ -> ()
 
   let mem_alloc ~size_in_bytes =
     let open Ctypes in
     let deviceptr = allocate_n hip_deviceptr ~count:1 in
     check "hip_malloc" @@ Hip.hip_malloc deviceptr @@ Unsigned.Size_t.of_int size_in_bytes;
     let result = Deviceptr { ptr = memptr_of_voidp !@deviceptr; freed = Atomic.make false } in
-    Gc.finalise mem_free result;
+    Gc.finalise (finalize_free mem_free) result;
     result
 
   let memcpy_H_to_D_unsafe ~dst:(Deviceptr { ptr = dst; freed }) ~(src : unit Ctypes.ptr)
@@ -967,9 +982,10 @@ module Stream = struct
 
   let sexp_of_t = sexp_of_stream
 
-  let mem_free stream (Deviceptr { ptr; freed }) =
+  let mem_free stream (Deviceptr { ptr; freed } as handle) =
     if Atomic.compare_and_set freed false true then
-      check "hip_free_async" @@ Hip.hip_free_async (voidp_of_memptr ptr) stream.stream
+      Deviceptr.check_free handle "hip_free_async"
+      @@ Hip.hip_free_async (voidp_of_memptr ptr) stream.stream
 
   let mem_alloc stream ~size_in_bytes =
     let open Ctypes in
@@ -977,7 +993,7 @@ module Stream = struct
     check "hip_malloc_async"
     @@ Hip.hip_malloc_async deviceptr (Unsigned.Size_t.of_int size_in_bytes) stream.stream;
     let result = Deviceptr { ptr = memptr_of_voidp !@deviceptr; freed = Atomic.make false } in
-    Gc.finalise (mem_free stream) result;
+    Gc.finalise (Deviceptr.finalize_free (mem_free stream)) result;
     result
 
   let memcpy_H_to_D_unsafe ~dst:(Deviceptr { ptr = dst; freed }) ~(src : unit Ctypes.ptr)
