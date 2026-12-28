@@ -527,7 +527,10 @@ module Stream : sig
       If HIP fails to confirm completion, the binding keeps outstanding arguments and launched
       graph executables alive for the rest of the process, since work may outlive the stream.
       In that case each owned event is synchronized separately before release. If that wait
-      also fails, the event remains usable and its finalizer takes over cleanup. *)
+      also fails, the event remains usable and its finalizer takes over cleanup.
+
+      If the finalizer of one of the stream's allocations is freeing at the same time, the driver
+      destruction happens when that free is done. *)
 
   val get_device : t -> Device.t
   val get_device_id : t -> int
@@ -543,7 +546,13 @@ module Stream : sig
   val mem_alloc : t -> size_in_bytes:int -> Deviceptr.t
   (** Stream-ordered allocation ([hipMallocAsync]); requires
       {!Device.attributes.memory_pools_supported}. The finalizer attempts a stream-ordered free
-      and ignores exceptions as in {!Deviceptr.mem_alloc}. *)
+      and ignores exceptions as in {!Deviceptr.mem_alloc}.
+
+      The allocation does not keep the stream alive. A stream dropped after a launch is finalized
+      (see {!create}), which releases the launch's arguments to be collected in turn. Once the
+      stream is destroyed, the allocation's finalizer uses [hipFree]. If destruction could not
+      synchronize the stream, that finalizer does not free the memory, since work may still use
+      it. *)
 
   val mem_free : t -> Deviceptr.t -> unit
   (** Stream-ordered free with the retry and concurrency rules of {!Deviceptr.mem_free}.

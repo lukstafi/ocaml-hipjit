@@ -452,11 +452,22 @@ let sexp_of_delimited_event { event; is_released } =
 let destroy_event event = check "hip_event_destroy" @@ Hip.hip_event_destroy event
 let sexp_of_hip_stream (hip_stream : hip_stream) = sexp_of_voidp @@ Ctypes.to_voidp hip_stream
 
+(* Who may still pass a stream's handle to HIP: the stream itself until it is destroyed, plus each
+   allocation finalizer freeing on it right now. The last one out destroys the handle, so nobody
+   waits: a finalizer can run inside [Stream.destroy], or on another domain at the same time. *)
+type stream_gate = {
+  users : int Atomic.t;
+  mutable drained : bool;
+      (* The stream's work completed before its handle was given up. Written before the stream's
+         own exit from [users], so whoever finds no users left reads the final value. *)
+}
+
 type stream = {
   args_lifetimes : (lifetime list ref[@sexp.opaque]);
   mutable owned_events : delimited_event list;
   stream : hip_stream;
   destroyed : atomic_bool;
+  gate : stream_gate;
   mutable capture_baseline : (lifetime list[@sexp.opaque]) option;
       (* The [args_lifetimes] value snapshotted by [Graph.begin_capture]: records consed on since
          then are the operations captured into the graph, and [Graph.end_capture] moves their
@@ -464,7 +475,8 @@ type stream = {
          replay still needs). *)
 }
 
-let sexp_of_stream { args_lifetimes = _; owned_events; stream; destroyed; capture_baseline = _ } =
+let sexp_of_stream
+    { args_lifetimes = _; owned_events; stream; destroyed; gate = _; capture_baseline = _ } =
   Sexplib0.Sexp.List
     [
       Sexplib0.Sexp.List [ Sexplib0.Sexp.Atom "args_lifetimes"; Sexplib0.Sexp.Atom "<opaque>" ];
@@ -473,6 +485,11 @@ let sexp_of_stream { args_lifetimes = _; owned_events; stream; destroyed; captur
       Sexplib0.Sexp.List [ Sexplib0.Sexp.Atom "stream"; sexp_of_hip_stream stream ];
       Sexplib0.Sexp.List [ Sexplib0.Sexp.Atom "destroyed"; sexp_of_atomic_bool destroyed ];
     ]
+
+(* Follows a HIP call that is the last use of [stream]: otherwise the stream's finalizer could
+   destroy the handle while the call's arguments are being prepared. A live allocation of the
+   stream does not prevent that (see [Stream.mem_alloc]). *)
+let keep_alive (stream : stream) = ignore (Sys.opaque_identity stream)
 
 let query_event event =
   match Hip.hip_event_query event with
@@ -528,6 +545,7 @@ let no_stream =
     owned_events = [];
     stream = Ctypes.(coerce (ptr void) hip_stream null);
     destroyed = Atomic.make false;
+    gate = { users = Atomic.make 1; drained = false };
     capture_baseline = None;
   }
 
@@ -1005,10 +1023,37 @@ module Stream = struct
 
   let sexp_of_t = sexp_of_stream
 
-  let mem_free stream (Deviceptr { ptr; freed } as handle) =
+  let free_async (Deviceptr { ptr; freed } as handle) hip_stream =
     if Atomic.compare_and_set freed false true then
       Deviceptr.check_free handle "hip_free_async"
-      @@ Hip.hip_free_async (voidp_of_memptr ptr) stream.stream
+      @@ Hip.hip_free_async (voidp_of_memptr ptr) hip_stream
+
+  let mem_free stream ptr =
+    free_async ptr stream.stream;
+    keep_alive stream
+
+  let rec enter gate =
+    let users = Atomic.get gate.users in
+    users > 0 && (Atomic.compare_and_set gate.users users (users + 1) || enter gate)
+
+  let leave gate hip_stream =
+    if Atomic.fetch_and_add gate.users (-1) = 1 then
+      check "hip_stream_destroy" @@ Hip.hip_stream_destroy hip_stream
+
+  (* The finalizer of a stream's allocation. OCaml promises no order between it and the stream's
+     own finalizer, and the device may still be using the memory. The rule:
+     - While the handle exists, [hipFreeAsync] "inserts a free operation into" the stream, so the
+       memory is released after the work queued there before.
+     - Afterwards the handle must not reach HIP (ROCm 7.1 dereferences it unchecked), so this is
+       [hipFree]. Its documented "implicit hipDeviceSynchronize()" cannot be relied on: ROCm 7.1
+       skips it for memory from a pool, which [hipMallocAsync] returns. What makes it safe is that
+       [destroy] saw [hipStreamSynchronize] succeed before giving up the handle.
+     - If that synchronization failed, nothing tells when the memory is idle: it is never freed,
+       like the arguments [destroy] then retains. *)
+  let free_dropped hip_stream gate ptr =
+    if enter gate then
+      Fun.protect ~finally:(fun () -> leave gate hip_stream) (fun () -> free_async ptr hip_stream)
+    else if gate.drained then Deviceptr.mem_free ptr
 
   let mem_alloc stream ~size_in_bytes =
     let open Ctypes in
@@ -1016,7 +1061,9 @@ module Stream = struct
     check "hip_malloc_async"
     @@ Hip.hip_malloc_async deviceptr (Unsigned.Size_t.of_int size_in_bytes) stream.stream;
     let result = Deviceptr { ptr = memptr_of_voidp !@deviceptr; freed = Atomic.make false } in
-    Gc.finalise (finalize (mem_free stream)) result;
+    (* The finalizer must not hold [stream]: a launch makes the stream hold the allocation, and
+       neither would ever be collected. *)
+    Gc.finalise (finalize (free_dropped stream.stream stream.gate)) result;
     result
 
   let memcpy_H_to_D_unsafe ~dst:(Deviceptr { ptr = dst; freed }) ~(src : unit Ctypes.ptr)
@@ -1025,7 +1072,8 @@ module Stream = struct
     check "hip_memcpy_H_to_D_async"
     @@ Hip.hip_memcpy_H_to_D_async (voidp_of_memptr dst) src
          (Unsigned.Size_t.of_int size_in_bytes)
-         stream.stream
+         stream.stream;
+    keep_alive stream
 
   let memcpy_H_to_D ?host_offset ?length ?dst_offset ~dst ~src =
     memcpy_H_to_D_impl ?host_offset ?length ?dst_offset ~dst ~src memcpy_H_to_D_unsafe
@@ -1150,12 +1198,14 @@ module Stream = struct
       attempt (fun () ->
           let status = Hip.hip_stream_synchronize stream.stream in
           synchronized := is_success status;
-          if !synchronized then stream.args_lifetimes := [];
+          if !synchronized then (
+            stream.gate.drained <- true;
+            stream.args_lifetimes := []);
           check "hip_stream_synchronize" status);
       release_events ~attempt ~synchronized:!synchronized stream;
       if !(stream.args_lifetimes) <> [] then retain !(stream.args_lifetimes);
       Atomic.decr total_live_streams;
-      attempt (fun () -> check "hip_stream_destroy" @@ Hip.hip_stream_destroy stream.stream);
+      attempt (fun () -> leave stream.gate stream.stream);
       match !first_error with None -> () | Some (exn, bt) -> Printexc.raise_with_backtrace exn bt)
 
   let create ?(non_blocking = false) ?(lower_priority = 0) () =
@@ -1175,6 +1225,7 @@ module Stream = struct
         owned_events = [];
         stream = !@stream;
         destroyed = Atomic.make false;
+        gate = { users = Atomic.make 1; drained = false };
         capture_baseline = None;
       }
     in
@@ -1198,9 +1249,13 @@ module Stream = struct
     let open Ctypes in
     let device = allocate Hip_ffi.Types_generated.hip_device (Hip_device 0) in
     check "hip_stream_get_device" @@ Hip.hip_stream_get_device stream.stream device;
+    keep_alive stream;
     !@device
 
-  let get_device_id stream = Hip.hip_get_stream_device_id stream.stream
+  let get_device_id stream =
+    let id = Hip.hip_get_stream_device_id stream.stream in
+    keep_alive stream;
+    id
 
   let is_ready stream =
     match Hip.hip_stream_query stream.stream with
@@ -1223,7 +1278,8 @@ module Stream = struct
     check "hip_memcpy_D_to_H_async"
     @@ Hip.hip_memcpy_D_to_H_async dst (voidp_of_memptr src)
          (Unsigned.Size_t.of_int size_in_bytes)
-         stream.stream
+         stream.stream;
+    keep_alive stream
 
   let memcpy_D_to_H ?host_offset ?length ?src_offset ~dst ~src =
     memcpy_D_to_H_impl ?host_offset ?length ?src_offset ~dst ~src memcpy_D_to_H_unsafe
@@ -1238,7 +1294,8 @@ module Stream = struct
     check "hip_memcpy_D_to_D_async"
     @@ Hip.hip_memcpy_D_to_D_async (voidp_of_memptr dst) (voidp_of_memptr src)
          (Unsigned.Size_t.of_int size_in_bytes)
-         stream.stream
+         stream.stream;
+    keep_alive stream
 
   (** Provide either both [kind] and [length], or just [size_in_bytes]. *)
   let memcpy_peer ?kind ?length ?size_in_bytes ?(dst_offset = 0) ?(src_offset = 0)
@@ -1254,28 +1311,32 @@ module Stream = struct
          (voidp_of_memptr src)
          (Device.get_ordinal src_device)
          (Unsigned.Size_t.of_int size_in_bytes)
-         stream.stream
+         stream.stream;
+    keep_alive stream
 
   let memset_d8 ?(offset = 0) (Deviceptr { ptr; freed }) v ~length stream =
     check_freed ~func:"Stream.memset_d8" [ ("ptr", freed) ];
     let ptr = Unsigned.UInt64.add ptr (Unsigned.UInt64.of_int offset) in
     check "hip_memset_d8_async"
     @@ Hip.hip_memset_d8_async (voidp_of_memptr ptr) v (Unsigned.Size_t.of_int length)
-         stream.stream
+         stream.stream;
+    keep_alive stream
 
   let memset_d16 ?(offset = 0) (Deviceptr { ptr; freed }) v ~length stream =
     check_freed ~func:"Stream.memset_d16" [ ("ptr", freed) ];
     let ptr = Unsigned.UInt64.add ptr (Unsigned.UInt64.of_int offset) in
     check "hip_memset_d16_async"
     @@ Hip.hip_memset_d16_async (voidp_of_memptr ptr) v (Unsigned.Size_t.of_int length)
-         stream.stream
+         stream.stream;
+    keep_alive stream
 
   let memset_d32 ?(offset = 0) (Deviceptr { ptr; freed }) v ~length stream =
     check_freed ~func:"Stream.memset_d32" [ ("ptr", freed) ];
     let ptr = Unsigned.UInt64.add ptr (Unsigned.UInt64.of_int offset) in
     check "hip_memset_d32_async"
     @@ Hip.hip_memset_d32_async (voidp_of_memptr ptr) v (Unsigned.Size_t.of_int length)
-         stream.stream
+         stream.stream;
+    keep_alive stream
 end
 
 module Event = struct
@@ -1317,12 +1378,17 @@ module Event = struct
     !@result
 
   let query = query_event
-  let record event stream = check "hip_event_record" @@ Hip.hip_event_record event stream.stream
+
+  let record event stream =
+    check "hip_event_record" @@ Hip.hip_event_record event stream.stream;
+    keep_alive stream
+
   let synchronize event = check "hip_event_synchronize" @@ Hip.hip_event_synchronize event
 
   let wait stream event =
     check "hip_stream_wait_event"
-    @@ Hip.hip_stream_wait_event stream.stream event Unsigned.UInt.zero
+    @@ Hip.hip_stream_wait_event stream.stream event Unsigned.UInt.zero;
+    keep_alive stream
 end
 
 module Delimited_event = struct
