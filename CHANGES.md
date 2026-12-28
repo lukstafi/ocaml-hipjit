@@ -4,11 +4,19 @@
 
 ### Fixed
 
+- `Stream.destroy` attempts all cleanup before raising the first error, including
+  synchronization errors. If HIP cannot confirm completion, outstanding arguments and
+  graph executables stay alive for the rest of the process. A raising `hip_call_hook`
+  after successful `Stream.create` now triggers immediate cleanup and restores the live count.
+
+- Delimited events count as released before the `hip_event_destroy` hook runs, so a
+  raising or reentrant hook can no longer cause a second destruction after success.
+
 - `Stream.launch_kernel` raises `Invalid_argument` for grid and block dimensions
   or shared memory sizes outside the unsigned 32-bit range, before they can wrap.
 
 - Stream, context, module, event and graph finalizers suppress all exceptions,
-  including those from `hip_call_hook`. Explicit cleanup behavior is unchanged.
+  including those from `hip_call_hook`.
 
 - `Deviceptr.mem_free` and `Stream.mem_free` allow a retry when HIP returns an error.
   Under exclusive access, the new `Deviceptr.is_freed` distinguishes a refusal from a hook

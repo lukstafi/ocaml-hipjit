@@ -1,0 +1,7 @@
+create hook: PASS
+synchronization hook: PASS
+Hip_error hook: PASS
+event hook: PASS
+stream and launch finalizers: PASS
+refused synchronization: PASS
+dropped event: PASS

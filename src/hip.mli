@@ -511,15 +511,23 @@ module Stream : sig
   val create : ?non_blocking:bool -> ?lower_priority:int -> unit -> t
   (** Creates a stream on the current device. [non_blocking] means the stream does not synchronize
       with the NULL stream. Streams with higher [lower_priority] numbers are lower priority. The
-      stream is destroyed (after synchronizing it) when the result is garbage-collected. *)
+      stream is destroyed (after synchronizing it) when the result is garbage-collected.
+      If {!hip_call_hook} raises after successful creation, cleanup is attempted immediately
+      and the original exception is re-raised. Failed creation leaves no stream counted. *)
 
   val destroy : t -> unit
-  (** Synchronizes the stream, releases its bookkeeping, and destroys it. Idempotent: streams are
-      also destroyed when garbage-collected, and only the first call takes effect.
+  (** Attempts synchronization, release of each owned event, removal from the live count and
+      driver destruction, even when an earlier step raises. Only the first call takes effect,
+      including calls from a hook or the finalizer. Do not enqueue further work once destruction
+      starts.
 
-      A direct call propagates cleanup exceptions except for [Hip_error] during
-      [hipStreamSynchronize], whether raised for a driver error or by {!hip_call_hook}.
-      Call {!synchronize} first to observe synchronization errors. *)
+      A direct call re-raises the first exception after cleanup, including [Hip_error] from
+      synchronization or {!hip_call_hook}. The finalizer suppresses all exceptions.
+      A successful synchronization releases retained arguments even if its hook raises.
+      If HIP fails to confirm completion, the binding keeps outstanding arguments and launched
+      graph executables alive for the rest of the process, since work may outlive the stream.
+      In that case each owned event is synchronized separately before release. If that wait
+      also fails, the event remains usable and its finalizer takes over cleanup. *)
 
   val get_device : t -> Device.t
   val get_device_id : t -> int

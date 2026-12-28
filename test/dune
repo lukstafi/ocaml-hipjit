@@ -121,6 +121,17 @@
    (run ./filter_output.exe))))
 
 (test
+ (name test_stream_cleanup)
+ (modules test_stream_cleanup)
+ (enabled_if
+  (<> %{env:HIPJIT_NO_GPU=false} true))
+ (libraries hip)
+ (action
+  (pipe-stdout
+   (run %{test})
+   (run ./filter_output.exe))))
+
+(test
  (name test_finalizers)
  (modules test_finalizers)
  (enabled_if
