@@ -79,7 +79,7 @@ let destroy first =
       ignore (Sys.opaque_identity stream);
       caught && !released = [ true; true ] && !destroyed && not retained)
 
-let[@inline never] refused_sync () =
+let[@inline never] refused_sync ~retry =
   let stream = Stream.create () in
   let weak = launch stream in
   let event = Delimited_event.record stream in
@@ -106,9 +106,32 @@ let[@inline never] refused_sync () =
     | exception Hip_error { message = "hip_stream_synchronize"; _ } -> true
   in
   (* HIP can refuse the event wait too, in which case the caller must still be able to retry. *)
-  let ok = !waited = Some (Delimited_event.is_released event) in
-  Delimited_event.synchronize event;
-  (caught && ok && Delimited_event.is_released event && !destroyed, weak)
+  let pending = not (Delimited_event.is_released event) in
+  let ok = !waited = Some (not pending) in
+  if retry then Delimited_event.synchronize event;
+  (caught && ok && !destroyed && (not retry || Delimited_event.is_released event), pending, weak)
+
+let test_refusal ~retry =
+  let releases = ref [] in
+  let hook ~message ~status =
+    if message = "hip_event_destroy" then (
+      releases := is_success status :: !releases;
+      if not retry then raise (Hook message))
+  in
+  let passed, pending, weak =
+    with_hook hook (fun () ->
+        let result = refused_sync ~retry in
+        Gc.full_major ();
+        Gc.full_major ();
+        result)
+  in
+  (* With no explicit event retry, wait for the device before releasing the executable. *)
+  if pending && not retry then Context.synchronize ();
+  match Weak.get weak 0 with
+  | None -> false
+  | Some exec ->
+      Graph.exec_destroy exec;
+      passed && !releases = (if pending then [ true ] else [])
 
 let[@inline never] drop () = ignore (launch (Stream.create ()))
 
@@ -141,15 +164,6 @@ let () =
   test "Hip_error hook" (fun () -> destroy `Hip);
   test "event hook" (fun () -> destroy `Event);
   test "stream and launch finalizers" finalizers;
-  test "refused synchronization" (fun () ->
-      let caught, weak = refused_sync () in
-      Gc.full_major ();
-      Gc.full_major ();
-      (* The explicit event wait above now covers the launch, so the test can safely
-         release the retained executable even though the binding has no stream fence. *)
-      match Weak.get weak 0 with
-      | None -> false
-      | Some exec ->
-          Graph.exec_destroy exec;
-          caught);
+  test "refused synchronization" (fun () -> test_refusal ~retry:true);
+  test "dropped event" (fun () -> test_refusal ~retry:false);
   ignore (Sys.opaque_identity ctx)
