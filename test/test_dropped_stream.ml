@@ -26,7 +26,10 @@ let launch kernel stream ptr =
     [ Stream.Tensor ptr ]
 
 let watched =
-  [ "hip_stream_synchronize"; "hip_stream_destroy"; "hip_free_async"; "hip_free" ]
+  [
+    "hip_stream_synchronize"; "hip_stream_destroy"; "hip_event_destroy"; "hip_free_async";
+    "hip_free";
+  ]
 
 let collect () =
   Gc.full_major ();
@@ -38,7 +41,7 @@ let test name ?(on_call = fun _ -> ()) ~accept f =
   let live = Stream.get_total_live_streams () in
   let hook ~message ~status =
     if List.mem message watched then (
-      let ok = error_name status = "hipSuccess" in
+      let ok = is_success status in
       calls := (if ok then message else message ^ " refused") :: !calls;
       on_call message)
   in
@@ -67,6 +70,11 @@ let[@inline never] drop_after kernel finish =
   finish stream ptr;
   (* A collection inside [finish] must not find it dropped already. *)
   ignore (Sys.opaque_identity ptr)
+
+let[@inline never] record_and_drop kernel =
+  let stream = Stream.create () in
+  launch kernel stream (Stream.mem_alloc stream ~size_in_bytes);
+  Delimited_event.record stream
 
 (* The allocation stays reachable until the stream is destroyed. *)
 let[@inline never] destroy_capturing kept =
@@ -117,6 +125,23 @@ let () =
         drop_after kernel (fun stream ptr ->
             Stream.mem_free stream ptr;
             Stream.destroy stream));
+    let event_destroy = "hip_event_destroy" in
+    test "event dropped with both"
+      ~accept:[ [ sync; event_destroy; destroy; free ] ]
+      (fun () -> ignore (record_and_drop kernel));
+    (* Its stream's finalizer would destroy the event, so it waits until the event is released. *)
+    test "event kept when both are dropped"
+      ~accept:[ [ event_destroy; sync; destroy; free ] ]
+      (fun () ->
+        let live = Stream.get_total_live_streams () in
+        let event = record_and_drop kernel in
+        collect ();
+        ignore (Delimited_event.query event);
+        Delimited_event.synchronize event;
+        collect ();
+        if Stream.get_total_live_streams () <> live then
+          failwith "a released event keeps its stream";
+        ignore (Sys.opaque_identity event));
     (* Holds the stream while its allocation is dropped. *)
     let kept = ref None in
     let[@inline never] drop_alloc () =

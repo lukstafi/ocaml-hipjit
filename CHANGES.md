@@ -6,7 +6,8 @@
 
 - A stream dropped after a launch without synchronizing is now collected, and so are its own
   allocations among the launch's arguments. They kept each other alive until the process ended.
-  An allocation no longer keeps its stream alive. Collecting an allocation after its stream was
+  An allocation no longer keeps its stream alive, but an unreleased `Delimited_event` now does.
+  Collecting an allocation after its stream was
   destroyed frees it with `hipFree` instead of passing the destroyed stream to HIP (#17).
 
 - `Stream.destroy` attempts all cleanup before raising the first error, including

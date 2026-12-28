@@ -59,7 +59,8 @@ Bindings to AMD HIP (`amdhip64`) and hiprtc, deliberately mirroring
   its finalizer holds only the handle and a `stream_gate`. It calls `hipFreeAsync` while the handle
   exists and `hipFree` once `Stream.destroy` has drained the stream. ROCm 7.1's `hipFree` does not
   wait for pool memory, whatever its documentation says, and its `hipFreeAsync` dereferences a
-  destroyed stream.
+  destroyed stream. An unreleased `Delimited_event` does hold its stream, whose finalizer destroys
+  the event; that plain cycle is collected, as no finalizer closure is part of it.
 - Most `hipModuleLoadDataEx` JIT options are ignored by the AMD runtime (kept for compatibility).
 
 ## SDK discovery (delegated to conf-hip)

@@ -685,7 +685,8 @@ end
 
 (** Events optimized for once-per-event synchronization, that are automatically destroyed after
     the first (successful) synchronization. Delimited events are owned by the stream they are
-    recorded on: the stream also releases them on {!Stream.synchronize}. *)
+    recorded on: the stream also releases them on {!Stream.synchronize}. An event keeps its stream
+    alive until it is released. *)
 module Delimited_event : sig
   type t
 

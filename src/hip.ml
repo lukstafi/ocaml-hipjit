@@ -440,9 +440,16 @@ let sexp_of_voidp ptr =
 let sexp_of_hip_event (event : hip_event) = sexp_of_voidp @@ Ctypes.to_voidp event
 
 type lifetime = Remember : 'a -> lifetime
-type delimited_event = { event : hip_event; mutable is_released : bool }
 
-let sexp_of_delimited_event { event; is_released } =
+type delimited_event = {
+  event : hip_event;
+  mutable is_released : bool;
+  mutable owner : lifetime option;
+      (* The stream the event was recorded on, until the event is released: that stream's finalizer
+         destroys [event], which must not happen during a HIP call on an event the user kept. *)
+}
+
+let sexp_of_delimited_event { event; is_released; owner = _ } =
   Sexplib0.Sexp.List
     [
       Sexplib0.Sexp.List [ Sexplib0.Sexp.Atom "event"; sexp_of_hip_event event ];
@@ -511,6 +518,7 @@ let release_event event =
     match Hip.hip_event_destroy event.event with
     | status ->
         event.is_released <- is_success status;
+        if event.is_released then event.owner <- None;
         check "hip_event_destroy" status
     | exception exn ->
         event.is_released <- false;
@@ -1112,12 +1120,16 @@ module Stream = struct
   let no_stream = no_stream
 
   let total_unreleased_unfinished_delimited_events stream =
-    List.fold_left
-      (fun (tot, unr, unf) e ->
-        ( tot + 1,
-          (if not e.is_released then unr + 1 else unr),
-          if (not e.is_released) && query_event e.event then unf + 1 else unf ))
-      (0, 0, 0) stream.owned_events
+    let totals =
+      List.fold_left
+        (fun (tot, unr, unf) e ->
+          ( tot + 1,
+            (if not e.is_released then unr + 1 else unr),
+            if (not e.is_released) && query_event e.event then unf + 1 else unf ))
+        (0, 0, 0) stream.owned_events
+    in
+    keep_alive stream;
+    totals
 
   let max_launch_size = if Sys.int_size < 33 then max_int else Int64.to_int 0xffff_ffffL
 
@@ -1406,7 +1418,7 @@ module Delimited_event = struct
   let record ?blocking_sync ?interprocess stream =
     let event = Event.create_event ?blocking_sync ~enable_timing:false ?interprocess () in
     Event.record event stream;
-    let result = { event; is_released = false } in
+    let result = { event; is_released = false; owner = Some (Remember stream) } in
     stream.owned_events <- result :: stream.owned_events;
     result
 
