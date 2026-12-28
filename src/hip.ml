@@ -35,6 +35,9 @@ let library_available () = Hipjit_loader.available Hip_ffi.C.library
 let check_freed ~func args =
   List.iter (fun (arg, freed) -> if Atomic.get freed then raise @@ Use_after_free { func; arg }) args
 
+(* A driver or hook exception escaping a finalizer would surface at an unrelated allocation. *)
+let finalize cleanup value = try cleanup value with _ -> ()
+
 let init ?(flags = 0) () = check "hip_init" @@ Hip.hip_init @@ Unsigned.UInt.of_int flags
 
 let driver_get_version () =
@@ -551,7 +554,7 @@ module Context = struct
     let flags = List.fold_left (fun flags flag -> Infix.(flags lor uint_of_flag flag)) zero flags in
     check "hip_ctx_create" @@ Hip.hip_ctx_create ctx flags device;
     let ctx = !@ctx in
-    Stdlib.Gc.finalise destroy ctx;
+    Stdlib.Gc.finalise (finalize destroy) ctx;
     ctx
 
   let get_device () =
@@ -580,7 +583,7 @@ module Context = struct
     let ctx = allocate_n hip_context ~count:1 in
     check "hip_device_primary_ctx_retain" @@ Hip.hip_device_primary_ctx_retain ctx device;
     let ctx = !@ctx in
-    Stdlib.Gc.finalise (fun _ -> Device.primary_ctx_release device) ctx;
+    Stdlib.Gc.finalise (finalize (fun _ -> Device.primary_ctx_release device)) ctx;
     ctx
 
   (* Synchronizes the current device (HIP deprecates [hipCtxSynchronize]; for primary-context usage
@@ -729,16 +732,12 @@ module Deviceptr = struct
     if Atomic.compare_and_set freed false true then
       check_free handle "hip_free" @@ Hip.hip_free @@ voidp_of_memptr ptr
 
-  (* The finalizer can encounter the same refusal again. Neither a driver error nor a
-     hook exception should escape into unrelated code that triggered collection. *)
-  let finalize_free free ptr = try free ptr with _ -> ()
-
   let mem_alloc ~size_in_bytes =
     let open Ctypes in
     let deviceptr = allocate_n hip_deviceptr ~count:1 in
     check "hip_malloc" @@ Hip.hip_malloc deviceptr @@ Unsigned.Size_t.of_int size_in_bytes;
     let result = Deviceptr { ptr = memptr_of_voidp !@deviceptr; freed = Atomic.make false } in
-    Gc.finalise (finalize_free mem_free) result;
+    Gc.finalise (finalize mem_free) result;
     result
 
   let memcpy_H_to_D_unsafe ~dst:(Deviceptr { ptr = dst; freed }) ~(src : unit Ctypes.ptr)
@@ -900,7 +899,7 @@ module Module = struct
          (Unsigned.UInt.of_int n_opts) (CArray.start c_options)
     @@ CArray.start c_opts_args;
     let result = !@hip_mod in
-    Gc.finalise unload result;
+    Gc.finalise (finalize unload) result;
     result
 
   let load_data code = load_data_ex code []
@@ -993,7 +992,7 @@ module Stream = struct
     check "hip_malloc_async"
     @@ Hip.hip_malloc_async deviceptr (Unsigned.Size_t.of_int size_in_bytes) stream.stream;
     let result = Deviceptr { ptr = memptr_of_voidp !@deviceptr; freed = Atomic.make false } in
-    Gc.finalise (Deviceptr.finalize_free (mem_free stream)) result;
+    Gc.finalise (finalize (mem_free stream)) result;
     result
 
   let memcpy_H_to_D_unsafe ~dst:(Deviceptr { ptr = dst; freed }) ~(src : unit Ctypes.ptr)
@@ -1121,7 +1120,7 @@ module Stream = struct
         capture_baseline = None;
       }
     in
-    Stdlib.Gc.finalise destroy stream;
+    Stdlib.Gc.finalise (finalize destroy) stream;
     stream
 
   let get_device stream =
@@ -1237,7 +1236,7 @@ module Event = struct
 
   let create ?blocking_sync ?enable_timing ?interprocess () =
     let event = create_event ?blocking_sync ?enable_timing ?interprocess () in
-    Gc.finalise destroy event;
+    Gc.finalise (finalize destroy) event;
     event
 
   let elapsed_time ~start ~end_ =
@@ -1350,7 +1349,7 @@ module Graph = struct
           captured_lifetimes = lifetimes_since baseline stream.args_lifetimes;
         }
     in
-    Gc.finalise destroy result;
+    Gc.finalise (finalize destroy) result;
     result
 
   let exec_destroy (Exec { exec; destroyed; captured_lifetimes = _ }) =
@@ -1364,7 +1363,7 @@ module Graph = struct
     check "hip_graph_instantiate_with_flags"
     @@ Hip.hip_graph_instantiate_with_flags exec graph Unsigned.ULLong.zero;
     let result = Exec { exec = !@exec; destroyed = Atomic.make false; captured_lifetimes } in
-    Gc.finalise exec_destroy result;
+    Gc.finalise (finalize exec_destroy) result;
     result
 
   let launch (Exec { exec; destroyed; captured_lifetimes = _ } as exec_value) stream =

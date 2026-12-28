@@ -6,6 +6,14 @@
     {{:https://rocm.docs.amd.com/projects/HIP/en/latest/reference/hip_runtime_api_reference.html}
      the HIP runtime API reference}.
 
+    Finalizers suppress all exceptions, including those from {!hip_call_hook}, because they would
+    otherwise surface at an unrelated allocation. This includes [Sys.Break], so an interrupt
+    delivered during finalization can be lost. To observe cleanup errors, call {!Deviceptr.mem_free},
+    {!Stream.mem_free}, {!Graph.destroy} or {!Graph.exec_destroy} directly. For stream
+    cleanup, see {!Stream.destroy}.
+    Do not call {!Device.primary_ctx_release} for a reference from {!Context.get_primary}.
+    Its finalizer always attempts the release.
+
     Differences from `cudajit` worth knowing:
     - Device pointers are [void*] on the AMD platform; {!Deviceptr.t} still supports byte-offset
       arithmetic.
@@ -507,7 +515,11 @@ module Stream : sig
 
   val destroy : t -> unit
   (** Synchronizes the stream, releases its bookkeeping, and destroys it. Idempotent: streams are
-      also destroyed when garbage-collected, and only the first call takes effect. *)
+      also destroyed when garbage-collected, and only the first call takes effect.
+
+      A direct call propagates cleanup exceptions except for [Hip_error] during
+      [hipStreamSynchronize], whether raised for a driver error or by {!hip_call_hook}.
+      Call {!synchronize} first to observe synchronization errors. *)
 
   val get_device : t -> Device.t
   val get_device_id : t -> int
