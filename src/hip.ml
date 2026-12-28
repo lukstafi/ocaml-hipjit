@@ -453,7 +453,7 @@ let destroy_event event = check "hip_event_destroy" @@ Hip.hip_event_destroy eve
 let sexp_of_hip_stream (hip_stream : hip_stream) = sexp_of_voidp @@ Ctypes.to_voidp hip_stream
 
 type stream = {
-  mutable args_lifetimes : (lifetime list[@sexp.opaque]);
+  args_lifetimes : (lifetime list ref[@sexp.opaque]);
   mutable owned_events : delimited_event list;
   stream : hip_stream;
   destroyed : atomic_bool;
@@ -501,17 +501,30 @@ let release_event event =
 
 (* Unlike CUDA, HIP does not require switching to the event's context before destroying it: the
    runtime tracks the owning device internally. *)
-let release_events ~attempt stream =
-  List.iter (fun event -> attempt (fun () -> release_event event)) stream.owned_events;
+let release_events ~attempt ~synchronized stream =
+  let release event =
+    if event.is_released then ()
+    else if synchronized then release_event event
+    else (
+      (* Released events count as complete to query and wait. If the stream fence failed,
+         establish completion separately, even if the event's own hook then raises. *)
+      let complete = ref false in
+      attempt (fun () ->
+          let status = Hip.hip_event_synchronize event.event in
+          complete := is_success status;
+          check "hip_event_synchronize" status);
+      if !complete then release_event event else Gc.finalise (finalize release_event) event)
+  in
+  List.iter (fun event -> attempt (fun () -> release event)) stream.owned_events;
   stream.owned_events <- []
 
 let release_stream stream =
-  stream.args_lifetimes <- [];
-  release_events ~attempt:(fun f -> f ()) stream
+  stream.args_lifetimes := [];
+  release_events ~attempt:(fun f -> f ()) ~synchronized:true stream
 
 let no_stream =
   {
-    args_lifetimes = [];
+    args_lifetimes = ref [];
     owned_events = [];
     stream = Ctypes.(coerce (ptr void) hip_stream null);
     destroyed = Atomic.make false;
@@ -1103,8 +1116,8 @@ module Stream = struct
          (CArray.start c_kernel_params)
     @@ coerce (p void) (p @@ ptr void) null;
     (* [func] is retained so the kernel's module is not unloaded while the launch is queued. *)
-    stream.args_lifetimes <-
-      Remember (func, orig_params, c_params, c_kernel_params) :: stream.args_lifetimes
+    stream.args_lifetimes :=
+      Remember (func, orig_params, c_params, c_kernel_params) :: !(stream.args_lifetimes)
 
   let uint_of_hip_stream_flags ~non_blocking =
     let open Hip_ffi.Types_generated in
@@ -1133,13 +1146,14 @@ module Stream = struct
         with exn ->
           if !first_error = None then first_error := Some (exn, Printexc.get_raw_backtrace ())
       in
+      let synchronized = ref false in
       attempt (fun () ->
           let status = Hip.hip_stream_synchronize stream.stream in
-          if is_success status then stream.args_lifetimes <- [];
+          synchronized := is_success status;
+          if !synchronized then stream.args_lifetimes := [];
           check "hip_stream_synchronize" status);
-      (* HIP permits destroying even an unfinished event. *)
-      release_events ~attempt stream;
-      if stream.args_lifetimes <> [] then retain stream.args_lifetimes;
+      release_events ~attempt ~synchronized:!synchronized stream;
+      if !(stream.args_lifetimes) <> [] then retain !(stream.args_lifetimes);
       Atomic.decr total_live_streams;
       attempt (fun () -> check "hip_stream_destroy" @@ Hip.hip_stream_destroy stream.stream);
       match !first_error with None -> () | Some (exn, bt) -> Printexc.raise_with_backtrace exn bt)
@@ -1154,9 +1168,10 @@ module Stream = struct
     in
     let message = "hip_stream_create_with_priority" in
     if not (is_success status) then check message status;
+    let args_lifetimes = ref [] in
     let stream =
       {
-        args_lifetimes = [];
+        args_lifetimes;
         owned_events = [];
         stream = !@stream;
         destroyed = Atomic.make false;
@@ -1166,7 +1181,13 @@ module Stream = struct
     Atomic.incr total_live_streams;
     try
       check message status;
-      Stdlib.Gc.finalise (finalize destroy) stream;
+      (* Root the arguments independently of the stream. Otherwise a later-registered
+         graph or allocation finalizer can run first when both become unreachable together. *)
+      Stdlib.Gc.finalise
+        (fun stream ->
+          finalize destroy stream;
+          ignore (Sys.opaque_identity args_lifetimes))
+        stream;
       stream
     with exn ->
       let bt = Printexc.get_raw_backtrace () in
@@ -1189,7 +1210,7 @@ module Stream = struct
     | e ->
         check "hip_stream_query" e;
         (* We do not destroy delimited events, but any kernel arguments no longer needed. *)
-        stream.args_lifetimes <- [];
+        stream.args_lifetimes := [];
         true
 
   let synchronize stream =
@@ -1308,7 +1329,13 @@ module Delimited_event = struct
   type t = delimited_event
 
   let sexp_of_t = sexp_of_delimited_event
-  let query event = if event.is_released then true else Event.query event.event
+
+  (* A failed stream and event wait can leave the wrapper with its own finalizer. Keep
+     that wrapper alive while HIP is using its handle, even on the caller's last use. *)
+  let query event =
+    let ready = event.is_released || Event.query event.event in
+    ignore (Sys.opaque_identity event);
+    ready
 
   let record ?blocking_sync ?interprocess stream =
     let event = Event.create_event ?blocking_sync ~enable_timing:false ?interprocess () in
@@ -1322,7 +1349,10 @@ module Delimited_event = struct
       Event.synchronize event.event;
       release_event event)
 
-  let wait stream event = if not event.is_released then Event.wait stream event.event
+  let wait stream event =
+    if not event.is_released then Event.wait stream event.event;
+    ignore (Sys.opaque_identity event)
+
   let is_released event = event.is_released
 end
 
@@ -1373,7 +1403,7 @@ module Graph = struct
   let begin_capture ?(mode = GLOBAL) stream =
     check "hip_stream_begin_capture"
     @@ Hip.hip_stream_begin_capture stream.stream (hip_of_capture_mode mode);
-    stream.capture_baseline <- Some stream.args_lifetimes
+    stream.capture_baseline <- Some !(stream.args_lifetimes)
 
   (* Idempotent, because destroys are both part of the public API and GC finalizers. *)
   let destroy (Graph { graph; destroyed; captured_lifetimes = _ }) =
@@ -1396,7 +1426,7 @@ module Graph = struct
         {
           graph = !@graph;
           destroyed = Atomic.make false;
-          captured_lifetimes = lifetimes_since baseline stream.args_lifetimes;
+          captured_lifetimes = lifetimes_since baseline !(stream.args_lifetimes);
         }
     in
     Gc.finalise (finalize destroy) result;
@@ -1422,5 +1452,5 @@ module Graph = struct
     (* Retaining [exec_value] until the stream synchronizes (mirroring [Stream.launch_kernel]'s
        argument retention) keeps the GC finalizer from destroying the executable graph — and,
        through it, the captured operations' resources — while the launch is still pending. *)
-    stream.args_lifetimes <- Remember exec_value :: stream.args_lifetimes
+    stream.args_lifetimes := Remember exec_value :: !(stream.args_lifetimes)
 end

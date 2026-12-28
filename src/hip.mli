@@ -525,7 +525,9 @@ module Stream : sig
       synchronization or {!hip_call_hook}. The finalizer suppresses all exceptions.
       A successful synchronization releases retained arguments even if its hook raises.
       If HIP fails to confirm completion, the binding keeps outstanding arguments and launched
-      graph executables alive for the rest of the process, since work may outlive the stream. *)
+      graph executables alive for the rest of the process, since work may outlive the stream.
+      In that case each owned event is synchronized separately before release. If that wait
+      also fails, the event remains usable and its finalizer takes over cleanup. *)
 
   val get_device : t -> Device.t
   val get_device_id : t -> int
