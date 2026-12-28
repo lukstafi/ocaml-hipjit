@@ -4,6 +4,9 @@
 
 ### Fixed
 
+- `Stream.launch_kernel` raises `Invalid_argument` for grid and block dimensions
+  or shared memory sizes outside the unsigned 32-bit range, before they can wrap.
+
 - Stream, context, module, event and graph finalizers suppress all exceptions,
   including those from `hip_call_hook`. Explicit cleanup behavior is unchanged.
 

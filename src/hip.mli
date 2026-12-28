@@ -621,7 +621,16 @@ module Stream : sig
     kernel_param list ->
     unit
   (** Launches the kernel on the stream. [shared_mem_bytes] is the dynamic shared memory size.
-      The arguments' lifetimes are retained by the stream until it is synchronized or ready. *)
+      The arguments' lifetimes are retained by the stream until it is synchronized or ready.
+
+      Raises [Invalid_argument] naming the argument and its value if a grid dimension, block
+      dimension, or [shared_mem_bytes] is outside the unsigned 32-bit range (0 through 4294967295).
+      The check runs before converting the sizes, allocating kernel parameters or calling the
+      driver. Zero passes this check.
+
+      HIP separately requires the grid dimension times the block dimension on each axis to be
+      less than 2{^32}. This and device-specific launch limits remain the responsibility of the
+      caller and the driver. *)
 
   val total_unreleased_unfinished_delimited_events : t -> int * int * int
   (** Debugging helper: (total, unreleased, unreleased-and-unfinished) delimited events owned by

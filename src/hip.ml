@@ -1047,8 +1047,21 @@ module Stream = struct
           if (not e.is_released) && query_event e.event then unf + 1 else unf ))
       (0, 0, 0) stream.owned_events
 
+  let max_launch_size = if Sys.int_size < 33 then max_int else Int64.to_int 0xffff_ffffL
+
+  let check_size name value =
+    if value < 0 || value > max_launch_size then
+      invalid_arg (Printf.sprintf "Stream.launch_kernel: %s=%d is outside 0..4294967295" name value)
+
   let launch_kernel func ~grid_dim_x ?(grid_dim_y = 1) ?(grid_dim_z = 1) ~block_dim_x
       ?(block_dim_y = 1) ?(block_dim_z = 1) ~shared_mem_bytes stream kernel_params =
+    check_size "grid_dim_x" grid_dim_x;
+    check_size "grid_dim_y" grid_dim_y;
+    check_size "grid_dim_z" grid_dim_z;
+    check_size "block_dim_x" block_dim_x;
+    check_size "block_dim_y" block_dim_y;
+    check_size "block_dim_z" block_dim_z;
+    check_size "shared_mem_bytes" shared_mem_bytes;
     let orig_params = kernel_params in
     let i2u = Unsigned.UInt.of_int in
     let open Ctypes in
