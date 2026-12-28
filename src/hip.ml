@@ -488,15 +488,26 @@ let query_event event =
 
 let release_event event =
   if not event.is_released then (
-    destroy_event event.event;
-    event.is_released <- true)
+    (* Claim before the FFI can run a finalizer. Publish a refusal before the hook, which
+       can re-enter or raise even on success. *)
+    event.is_released <- true;
+    match Hip.hip_event_destroy event.event with
+    | status ->
+        event.is_released <- is_success status;
+        check "hip_event_destroy" status
+    | exception exn ->
+        event.is_released <- false;
+        raise exn)
 
 (* Unlike CUDA, HIP does not require switching to the event's context before destroying it: the
    runtime tracks the owning device internally. *)
+let release_events ~attempt stream =
+  List.iter (fun event -> attempt (fun () -> release_event event)) stream.owned_events;
+  stream.owned_events <- []
+
 let release_stream stream =
   stream.args_lifetimes <- [];
-  List.iter (fun event -> if not event.is_released then release_event event) stream.owned_events;
-  stream.owned_events <- []
+  release_events ~attempt:(fun f -> f ()) stream
 
 let no_stream =
   {
@@ -1104,26 +1115,45 @@ module Stream = struct
   let total_live_streams = Atomic.make 0
   let get_total_live_streams () = Atomic.get total_live_streams
 
+  (* hipStreamDestroy can return with work still pending. After a failed synchronization
+     we have no completion fence, and the stream itself may already be in its finalizer. *)
+  let unsynchronized = Atomic.make []
+
+  let rec retain args =
+    let old = Atomic.get unsynchronized in
+    if not (Atomic.compare_and_set unsynchronized old (args :: old)) then retain args
+
   (* Idempotent, because it is both part of the public API and a GC finalizer: only the first
      call destroys the stream. *)
   let destroy stream =
     if Atomic.compare_and_set stream.destroyed false true then (
-      (* hipStreamDestroy returns immediately when work is pending, so args_lifetimes must stay
-         alive until all queued GPU work completes. Synchronize first, then release. *)
-      (try check "hip_stream_synchronize" @@ Hip.hip_stream_synchronize stream.stream
-       with Hip_error _ -> ());
-      release_stream stream;
+      let first_error = ref None in
+      let attempt f =
+        try f ()
+        with exn ->
+          if !first_error = None then first_error := Some (exn, Printexc.get_raw_backtrace ())
+      in
+      attempt (fun () ->
+          let status = Hip.hip_stream_synchronize stream.stream in
+          if is_success status then stream.args_lifetimes <- [];
+          check "hip_stream_synchronize" status);
+      (* HIP permits destroying even an unfinished event. *)
+      release_events ~attempt stream;
+      if stream.args_lifetimes <> [] then retain stream.args_lifetimes;
       Atomic.decr total_live_streams;
-      check "hip_stream_destroy" @@ Hip.hip_stream_destroy stream.stream)
+      attempt (fun () -> check "hip_stream_destroy" @@ Hip.hip_stream_destroy stream.stream);
+      match !first_error with None -> () | Some (exn, bt) -> Printexc.raise_with_backtrace exn bt)
 
   let create ?(non_blocking = false) ?(lower_priority = 0) () =
     let open Ctypes in
     let stream = allocate_n hip_stream ~count:1 in
-    Atomic.incr total_live_streams;
-    check "hip_stream_create_with_priority"
-    @@ Hip.hip_stream_create_with_priority stream
-         (uint_of_hip_stream_flags ~non_blocking)
-         lower_priority;
+    let status =
+      Hip.hip_stream_create_with_priority stream
+        (uint_of_hip_stream_flags ~non_blocking)
+        lower_priority
+    in
+    let message = "hip_stream_create_with_priority" in
+    if not (is_success status) then check message status;
     let stream =
       {
         args_lifetimes = [];
@@ -1133,8 +1163,15 @@ module Stream = struct
         capture_baseline = None;
       }
     in
-    Stdlib.Gc.finalise (finalize destroy) stream;
-    stream
+    Atomic.incr total_live_streams;
+    try
+      check message status;
+      Stdlib.Gc.finalise (finalize destroy) stream;
+      stream
+    with exn ->
+      let bt = Printexc.get_raw_backtrace () in
+      finalize destroy stream;
+      Printexc.raise_with_backtrace exn bt
 
   let get_device stream =
     let open Ctypes in
