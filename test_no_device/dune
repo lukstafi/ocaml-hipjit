@@ -123,3 +123,12 @@
  (alias runtest)
  (action
   (diff compat_old_sdk.expected compat_old_sdk.actual)))
+
+; Access the private handle constructors to stop before the driver without a GPU.
+(rule
+ (action (copy ../src/hip.ml hip_for_test.ml)))
+
+(test
+ (name launch_sizes)
+ (modules launch_sizes hip_for_test)
+ (libraries hip))
