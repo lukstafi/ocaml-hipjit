@@ -4,6 +4,14 @@
 
 ### Fixed
 
+- If `hip_call_hook` raises after a constructor's driver call succeeds, the new resource is
+  released before the exception reaches the caller. It used to leak in `Context.create`,
+  `Context.get_primary`, `Module.load_data_ex`, `Deviceptr.mem_alloc`, `Stream.mem_alloc`,
+  `Event.create`, `Delimited_event.record`, `Graph.end_capture` and `Graph.instantiate`.
+  `Delimited_event.record` also destroys its event when recording fails or the hook destroys the
+  stream, and `Graph.end_capture` keeps the captured resources when its hook synchronizes the
+  stream (#21).
+
 - An operation on a destroyed stream raises `Use_after_free` instead of passing the dead handle to
   HIP, which ROCm 7.1 uses unchecked. This covers the functions of `Stream`, `Event`,
   `Delimited_event` and `Graph` that take a stream. `Stream.mem_free` still works: once

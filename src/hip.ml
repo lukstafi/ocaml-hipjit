@@ -38,6 +38,23 @@ let check_freed ~func args =
 (* A driver or hook exception escaping a finalizer would surface at an unrelated allocation. *)
 let finalize cleanup value = try cleanup value with _ -> ()
 
+(* Finishes a constructor after its driver call: runs the call's hook, then [own], which wraps the
+   handle and registers its finalizer. Until [own] returns nobody else can release what the driver
+   created, so any exception before that releases it here, and still reaches the caller when
+   [release] fails or its hook raises too. After a refusal there is nothing to release.
+
+   [own] also keeps what it captures alive through [release]: the hook can drop the last other
+   reference to the resources that a graph uses. *)
+let own_created message status ~release own =
+  try
+    check message status;
+    own ()
+  with exn ->
+    let bt = Printexc.get_raw_backtrace () in
+    if is_success status then finalize release ();
+    ignore (Sys.opaque_identity own : unit -> _);
+    Printexc.raise_with_backtrace exn bt
+
 let init ?(flags = 0) () = check "hip_init" @@ Hip.hip_init @@ Unsigned.UInt.of_int flags
 
 let driver_get_version () =
@@ -608,10 +625,13 @@ module Context = struct
     let ctx = allocate_n hip_context ~count:1 in
     let open Unsigned.UInt in
     let flags = List.fold_left (fun flags flag -> Infix.(flags lor uint_of_flag flag)) zero flags in
-    check "hip_ctx_create" @@ Hip.hip_ctx_create ctx flags device;
-    let ctx = !@ctx in
-    Stdlib.Gc.finalise (finalize destroy) ctx;
-    ctx
+    let status = Hip.hip_ctx_create ctx flags device in
+    own_created "hip_ctx_create" status
+      ~release:(fun () -> destroy !@ctx)
+      (fun () ->
+        let ctx = !@ctx in
+        Stdlib.Gc.finalise (finalize destroy) ctx;
+        ctx)
 
   let get_device () =
     let open Ctypes in
@@ -637,10 +657,13 @@ module Context = struct
   let get_primary device =
     let open Ctypes in
     let ctx = allocate_n hip_context ~count:1 in
-    check "hip_device_primary_ctx_retain" @@ Hip.hip_device_primary_ctx_retain ctx device;
-    let ctx = !@ctx in
-    Stdlib.Gc.finalise (finalize (fun _ -> Device.primary_ctx_release device)) ctx;
-    ctx
+    let status = Hip.hip_device_primary_ctx_retain ctx device in
+    own_created "hip_device_primary_ctx_retain" status
+      ~release:(fun () -> Device.primary_ctx_release device)
+      (fun () ->
+        let ctx = !@ctx in
+        Stdlib.Gc.finalise (finalize (fun _ -> Device.primary_ctx_release device)) ctx;
+        ctx)
 
   (* Synchronizes the current device (HIP deprecates [hipCtxSynchronize]; for primary-context usage
      the semantics coincide). *)
@@ -788,13 +811,21 @@ module Deviceptr = struct
     if Atomic.compare_and_set freed false true then
       check_free handle "hip_free" @@ Hip.hip_free @@ voidp_of_memptr ptr
 
+  (* [own_created] for memory that its finalizer frees with [free]. A rollback frees it with
+     [rollback], through a wrapper whose finalizer retries a free that the driver refuses. *)
+  let own_allocation message status deviceptr ~rollback free =
+    let own free () =
+      let ptr = memptr_of_voidp Ctypes.(!@deviceptr) in
+      let result = Deviceptr { ptr; freed = Atomic.make false } in
+      Gc.finalise (finalize free) result;
+      result
+    in
+    own_created message status ~release:(fun () -> rollback (own rollback ())) (own free)
+
   let mem_alloc ~size_in_bytes =
-    let open Ctypes in
-    let deviceptr = allocate_n hip_deviceptr ~count:1 in
-    check "hip_malloc" @@ Hip.hip_malloc deviceptr @@ Unsigned.Size_t.of_int size_in_bytes;
-    let result = Deviceptr { ptr = memptr_of_voidp !@deviceptr; freed = Atomic.make false } in
-    Gc.finalise (finalize mem_free) result;
-    result
+    let deviceptr = Ctypes.allocate_n hip_deviceptr ~count:1 in
+    let status = Hip.hip_malloc deviceptr @@ Unsigned.Size_t.of_int size_in_bytes in
+    own_allocation "hip_malloc" status deviceptr ~rollback:mem_free mem_free
 
   let memcpy_H_to_D_unsafe ~dst:(Deviceptr { ptr = dst; freed }) ~(src : unit Ctypes.ptr)
       ~size_in_bytes =
@@ -949,14 +980,18 @@ module Module = struct
                  b2vp b)
            options
     in
-    check "hip_module_load_data_ex"
-    @@ Hip.hip_module_load_data_ex hip_mod
-         (coerce (ptr char) (ptr void) code.Hiprtc.code)
-         (Unsigned.UInt.of_int n_opts) (CArray.start c_options)
-    @@ CArray.start c_opts_args;
-    let result = !@hip_mod in
-    Gc.finalise (finalize unload) result;
-    result
+    let status =
+      Hip.hip_module_load_data_ex hip_mod
+        (coerce (ptr char) (ptr void) code.Hiprtc.code)
+        (Unsigned.UInt.of_int n_opts) (CArray.start c_options)
+      @@ CArray.start c_opts_args
+    in
+    own_created "hip_module_load_data_ex" status
+      ~release:(fun () -> unload !@hip_mod)
+      (fun () ->
+        let result = !@hip_mod in
+        Gc.finalise (finalize unload) result;
+        result)
 
   let load_data code = load_data_ex code []
 
@@ -1060,8 +1095,9 @@ module Stream = struct
        skips it for memory from a pool, which [hipMallocAsync] returns. What makes it safe is that
        [destroy] saw [hipStreamSynchronize] succeed before giving up the handle.
      - If that synchronization failed, nothing tells when the memory is idle: it is never freed,
-       like the arguments [destroy] then retains. *)
-  let free_through hip_stream gate ptr =
+       like the arguments [destroy] then retains. Memory that is [unused], because no caller has
+       seen it, is idle anyway. *)
+  let free_through ?(unused = false) hip_stream gate ptr =
     if enter gate then (
       match free_async ptr hip_stream with
       | () -> leave gate hip_stream
@@ -1069,23 +1105,29 @@ module Stream = struct
           let bt = Printexc.get_raw_backtrace () in
           finalize (leave gate) hip_stream;
           Printexc.raise_with_backtrace exn bt)
-    else if gate.drained then Deviceptr.mem_free ptr
+    else if unused || gate.drained then Deviceptr.mem_free ptr
 
   let mem_free stream ptr =
     free_through stream.stream stream.gate ptr;
     keep_alive stream
 
   let mem_alloc stream ~size_in_bytes =
-    let open Ctypes in
-    let deviceptr = allocate_n hip_deviceptr ~count:1 in
-    check "hip_malloc_async"
-    @@ Hip.hip_malloc_async deviceptr (Unsigned.Size_t.of_int size_in_bytes)
-         (live_stream ~func:"Stream.mem_alloc" stream);
-    let result = Deviceptr { ptr = memptr_of_voidp !@deviceptr; freed = Atomic.make false } in
+    let deviceptr = Ctypes.allocate_n hip_deviceptr ~count:1 in
+    let status =
+      Hip.hip_malloc_async deviceptr (Unsigned.Size_t.of_int size_in_bytes)
+        (live_stream ~func:"Stream.mem_alloc" stream)
+    in
     (* The finalizer must not hold [stream]: a launch makes the stream hold the allocation, and
        neither would ever be collected. *)
-    Gc.finalise (finalize (free_through stream.stream stream.gate)) result;
-    result
+    let free = free_through stream.stream stream.gate in
+    (* The hook can have destroyed [stream]. [no_stream] is the default stream of whichever device
+       is current, which the hook can change, so there [hipFree] finds the device from the
+       pointer. *)
+    let rollback =
+      if stream == no_stream then Deviceptr.mem_free
+      else free_through ~unused:true stream.stream stream.gate
+    in
+    Deviceptr.own_allocation "hip_malloc_async" status deviceptr ~rollback free
 
   let memcpy_H_to_D_unsafe ~dst:(Deviceptr { ptr = dst; freed }) ~(src : unit Ctypes.ptr)
       ~size_in_bytes stream =
@@ -1255,20 +1297,17 @@ module Stream = struct
       }
     in
     Atomic.incr total_live_streams;
-    try
-      check message status;
-      (* Root the arguments independently of the stream. Otherwise a later-registered
-         graph or allocation finalizer can run first when both become unreachable together. *)
-      Stdlib.Gc.finalise
-        (fun stream ->
-          finalize destroy stream;
-          ignore (Sys.opaque_identity args_lifetimes))
-        stream;
-      stream
-    with exn ->
-      let bt = Printexc.get_raw_backtrace () in
-      finalize destroy stream;
-      Printexc.raise_with_backtrace exn bt
+    own_created message status
+      ~release:(fun () -> destroy stream)
+      (fun () ->
+        (* Root the arguments independently of the stream. Otherwise a later-registered
+           graph or allocation finalizer can run first when both become unreachable together. *)
+        Stdlib.Gc.finalise
+          (fun stream ->
+            finalize destroy stream;
+            ignore (Sys.opaque_identity args_lifetimes))
+          stream;
+        stream)
 
   let get_device stream =
     let open Ctypes in
@@ -1385,18 +1424,23 @@ module Event = struct
 
   let destroy event = destroy_event event
 
-  let create_event ?(blocking_sync = false) ?(enable_timing = false) ?(interprocess = false) () =
+  (* [own] makes somebody responsible for destroying the event. The event is destroyed here if [own]
+     raises. *)
+  let create_event ?(blocking_sync = false) ?(enable_timing = false) ?(interprocess = false) own =
     let open Ctypes in
     let event = allocate_n hip_event ~count:1 in
-    check "hip_event_create_with_flags"
-    @@ Hip.hip_event_create_with_flags event
-         (uint_of_hip_event_flags ~blocking_sync ~enable_timing ~interprocess);
-    !@event
+    let status =
+      Hip.hip_event_create_with_flags event
+        (uint_of_hip_event_flags ~blocking_sync ~enable_timing ~interprocess)
+    in
+    own_created "hip_event_create_with_flags" status
+      ~release:(fun () -> destroy !@event)
+      (fun () -> own !@event)
 
   let create ?blocking_sync ?enable_timing ?interprocess () =
-    let event = create_event ?blocking_sync ?enable_timing ?interprocess () in
-    Gc.finalise (finalize destroy) event;
-    event
+    create_event ?blocking_sync ?enable_timing ?interprocess (fun event ->
+        Gc.finalise (finalize destroy) event;
+        event)
 
   let elapsed_time ~start ~end_ =
     let open Ctypes in
@@ -1432,13 +1476,14 @@ module Delimited_event = struct
     ready
 
   let record ?blocking_sync ?interprocess stream =
-    (* Before the event is created: nothing would destroy it. *)
     check_freed ~func:"Delimited_event.record" [ ("stream", stream.destroyed) ];
-    let event = Event.create_event ?blocking_sync ~enable_timing:false ?interprocess () in
-    Event.record event stream;
-    let result = { event; is_released = false; owner = Some (Remember stream) } in
-    stream.owned_events <- result :: stream.owned_events;
-    result
+    Event.create_event ?blocking_sync ~enable_timing:false ?interprocess (fun event ->
+        Event.record event stream;
+        (* The recording hook can destroy the stream, which then no longer releases its events. *)
+        check_freed ~func:"Delimited_event.record" [ ("stream", stream.destroyed) ];
+        let result = { event; is_released = false; owner = Some (Remember stream) } in
+        stream.owned_events <- result :: stream.owned_events;
+        result)
 
   let synchronize event =
     if not event.is_released then (
@@ -1519,18 +1564,18 @@ module Graph = struct
     let baseline = match stream.capture_baseline with Some b -> b | None -> [] in
     stream.capture_baseline <- None;
     let graph = allocate_n hip_graph ~count:1 in
-    check "hip_stream_end_capture"
-    @@ Hip.hip_stream_end_capture (live_stream ~func:"Graph.end_capture" stream) graph;
-    let result =
-      Graph
-        {
-          graph = !@graph;
-          destroyed = Atomic.make false;
-          captured_lifetimes = lifetimes_since baseline !(stream.args_lifetimes);
-        }
-    in
-    Gc.finalise (finalize destroy) result;
-    result
+    let status = Hip.hip_stream_end_capture (live_stream ~func:"Graph.end_capture" stream) graph in
+    (* Read before the hook runs: it can synchronize the stream, which drops these records. Read
+       after the call, so that the stream is not finalized during it. *)
+    let records = !(stream.args_lifetimes) in
+    own_created "hip_stream_end_capture" status
+      ~release:(fun () -> check "hip_graph_destroy" @@ Hip.hip_graph_destroy !@graph)
+      (fun () ->
+        (* This can overflow the stack on a long capture, so it runs where the graph is released. *)
+        let captured_lifetimes = lifetimes_since baseline records in
+        let result = Graph { graph = !@graph; destroyed = Atomic.make false; captured_lifetimes } in
+        Gc.finalise (finalize destroy) result;
+        result)
 
   let exec_destroy (Exec { exec; destroyed; captured_lifetimes = _ }) =
     if Atomic.compare_and_set destroyed false true then
@@ -1540,11 +1585,13 @@ module Graph = struct
     check_freed ~func:"Graph.instantiate" [ ("graph", destroyed) ];
     let open Ctypes in
     let exec = allocate_n hip_graph_exec ~count:1 in
-    check "hip_graph_instantiate_with_flags"
-    @@ Hip.hip_graph_instantiate_with_flags exec graph Unsigned.ULLong.zero;
-    let result = Exec { exec = !@exec; destroyed = Atomic.make false; captured_lifetimes } in
-    Gc.finalise (finalize exec_destroy) result;
-    result
+    let status = Hip.hip_graph_instantiate_with_flags exec graph Unsigned.ULLong.zero in
+    own_created "hip_graph_instantiate_with_flags" status
+      ~release:(fun () -> check "hip_graph_exec_destroy" @@ Hip.hip_graph_exec_destroy !@exec)
+      (fun () ->
+        let result = Exec { exec = !@exec; destroyed = Atomic.make false; captured_lifetimes } in
+        Gc.finalise (finalize exec_destroy) result;
+        result)
 
   let launch (Exec { exec; destroyed; captured_lifetimes = _ } as exec_value) stream =
     check_freed ~func:"Graph.launch" [ ("exec", destroyed) ];

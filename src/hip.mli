@@ -68,7 +68,18 @@ val error_string : result -> string
 
 val hip_call_hook : (message:string -> status:result -> unit) option ref
 (** When set, the callback is invoked after every HIP call with the function name (converted to
-    snake case) and its status, before errors are raised as exceptions. Useful for logging. *)
+    snake case) and its status, before errors are raised as exceptions. Useful for logging.
+
+    The hook can raise. If it does so after the driver created something, the constructor attempts
+    to release the new resource immediately and propagates the hook's exception, even if the release
+    fails or its hook raises too. This holds for {!Context.create}, {!Context.get_primary},
+    {!Module.load_data_ex}, {!Deviceptr.mem_alloc}, {!Stream.create}, {!Stream.mem_alloc},
+    {!Event.create}, {!Delimited_event.record}, {!Graph.end_capture} and {!Graph.instantiate}. A
+    refusal by the driver creates nothing, so nothing is released. Any other call that succeeded
+    keeps its effect when the hook raises.
+
+    The hook can also change the current device. These releases neither depend on it nor change
+    it. *)
 
 val init : ?flags:int -> unit -> unit
 (** Must be called before any other function. [flags] must be [0]. See
@@ -271,7 +282,17 @@ module Context : sig
 
   val create : flags -> Device.t -> t
   (** NOTE: on HIP this is deprecated; prefer {!get_primary}. The context is destroyed when it is
-      garbage-collected. *)
+      garbage-collected.
+
+      Creating the context also pushes it on the thread's context stack. HIP has one context per
+      device, and destroying it pops the top of the stack if that is the same device's context. So
+      if {!hip_call_hook} raises after the creation, the stack is as before the call, provided that
+      the hook left the stack alone. Two cases are not promised:
+      - If the hook popped the new context, an entry of the caller's for the same device is popped
+        too when it is on top.
+      - If the hook pushed another device's context, the new context stays on the stack below it.
+
+      The current device stays as the hook left it in every case. *)
 
   val get_primary : Device.t -> t
   (** The primary context of the given device, retained. The primary context reference is released
@@ -321,7 +342,10 @@ module Deviceptr : sig
 
   val mem_alloc : size_in_bytes:int -> t
   (** The finalizer attempts to free the memory if it hasn't already been freed. It ignores
-      exceptions from the free, including driver errors and exceptions from {!hip_call_hook}. *)
+      exceptions from the free, including driver errors and exceptions from {!hip_call_hook}.
+
+      If {!hip_call_hook} raises after the allocation, the memory is freed immediately. If the
+      driver refuses that free, a finalizer retries it. *)
 
   val is_freed : t -> bool
   (** [is_freed ptr] reads the binding's flag. It is true while a free is in progress and stays
@@ -560,7 +584,13 @@ module Stream : sig
       (see {!create}), which releases the launch's arguments to be collected in turn. Once the
       driver has destroyed the stream (see {!destroy}), the allocation's finalizer uses [hipFree].
       If destruction could not synchronize the stream, that finalizer does not free the memory,
-      since work may still use it. *)
+      since work may still use it.
+
+      If {!hip_call_hook} raises after the allocation, the memory is freed immediately:
+      stream-ordered, or with [hipFree] on {!no_stream} and once the driver has destroyed the
+      stream, synchronized or not. When the hook calls {!destroy} but an earlier free delays the
+      driver destruction, the free is still stream-ordered. If the driver refuses the free, a
+      finalizer retries it. *)
 
   val mem_free : t -> Deviceptr.t -> unit
   (** Stream-ordered free with the retry and concurrency rules of {!Deviceptr.mem_free}.
@@ -710,7 +740,9 @@ module Delimited_event : sig
 
   val record : ?blocking_sync:bool -> ?interprocess:bool -> Stream.t -> t
   (** Records an event capturing the work scheduled on the stream so far; the event is owned by
-      the stream. *)
+      the stream. If recording fails, or {!hip_call_hook} raises or destroys the stream meanwhile,
+      the event is destroyed immediately and the stream does not own it. When the hook destroyed the
+      stream without raising, {!Use_after_free} is raised. *)
 
   val query : t -> bool
   (** Returns [true] if the event is released (i.e. already synchronized). *)
@@ -755,7 +787,10 @@ module Graph : sig
   val end_capture : Stream.t -> t
   (** Ends the capture begun by {!begin_capture} and returns the captured graph. Raises
       [Hip_error] if the capture was invalidated. The graph value is finalized using
-      [hipGraphDestroy]; it can also be released eagerly with {!destroy}. *)
+      [hipGraphDestroy]; it can also be released eagerly with {!destroy}.
+
+      If {!hip_call_hook} raises after the driver ended the capture, the graph is destroyed and the
+      stream is no longer capturing: it can be used, or captured again. *)
 
   val instantiate : t -> exec
   (** Creates an executable graph from a captured graph; the template can be destroyed afterwards.

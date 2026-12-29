@@ -63,6 +63,13 @@ Bindings to AMD HIP (`amdhip64`) and hiprtc, deliberately mirroring
   `hipFreeAsync` dereferences a destroyed stream. An unreleased `Delimited_event` does hold its
   stream, whose finalizer destroys the event; that plain cycle is collected, as no finalizer closure
   is part of it.
+- A constructor hands its driver call's status to `own_created`, which runs the hook and releases the
+  new resource if the hook raises. Unlike in cudajit, no such release needs a context: ROCm 7.1 finds
+  the device from the handle or pointer. The exception would be `hipFreeAsync` on the default stream,
+  which is the current device's, so `Stream.mem_alloc` rolls that back with `hipFree`.
+  A context is the device, and `hipCtxDestroy` pops the thread's top context if it is the same
+  device's, whoever pushed it: the `.mli` of `Context.create` says what that leaves unpromised. HIP
+  cannot list the stack without emptying it, which would expose it to finalizers.
 - Most `hipModuleLoadDataEx` JIT options are ignored by the AMD runtime (kept for compatibility).
 
 ## SDK discovery (delegated to conf-hip)
@@ -152,6 +159,8 @@ compile), then with the SDK directory moved away (must start; hiprtc raises `Lib
   with no HIP call. Its first pass destroys the stream inside a finalizer's free, which keeps the
   handle valid, so an unguarded operation is reported rather than crashing. A new operation taking a
   stream goes on its list.
+- `test/test_constructor_rollback` (GPU): the release calls HIP receives, in order, when the hook
+  raises after each constructor's driver call. A new constructor goes on its list.
 - `test/std_streams` (GPU: the `fclose` needs `hipInit`): installs a `fopencookie` C stderr,
   initializes HIP, restores glibc's stream; an extra output line means the runtime closed the
   program's stream at exit.
