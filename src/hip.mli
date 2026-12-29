@@ -286,7 +286,8 @@ module Context : sig
 
       Creating the context also pushes it on the thread's context stack. If {!hip_call_hook} raises
       after the creation, that entry is removed if it is still there. The current device and the
-      other entries stay as the hook left them. *)
+      other entries stay as the hook left them. HIP has one context per device, so if the hook
+      popped the entry and pushed one for the same device in its place, that one is removed. *)
 
   val get_primary : Device.t -> t
   (** The primary context of the given device, retained. The primary context reference is released

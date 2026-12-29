@@ -647,7 +647,8 @@ module Context = struct
     let below = with_drained_stack (fun stack -> (List.length stack, stack)) in
     let status = Hip.hip_ctx_create ctx flags device in
     (* hipCtxDestroy pops the top entry if it is for the same device, whoever pushed it. The hook
-       can have popped the new entry or pushed others onto it, so find it by its position. *)
+       can have popped the new entry or pushed others onto it, so find it by its position. That also
+       finds it when the hook popped it and pushed it back: HIP has one context per device. *)
     let release () =
       let is_new i entry = i = below && ptr_compare entry !@ctx = 0 in
       check "hip_ctx_destroy"

@@ -172,6 +172,10 @@ let test_contexts device =
   create "Context.create" ~left:Fun.id;
   create "Context.create whose hook popped the new context" ~on_create:pop ~calls:[ popped ]
     ~left:Fun.id;
+  create "Context.create whose hook popped the new context and pushed it back"
+    ~on_create:(fun () -> Context.push_current (Context.pop_current ()))
+    ~calls:[ popped; "hip_ctx_push_current" ]
+    ~left:Fun.id;
   create "Context.create whose hook also popped the caller's"
     ~on_create:(fun () ->
       pop ();
