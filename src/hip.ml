@@ -1596,10 +1596,12 @@ module Graph = struct
     let status = Hip.hip_stream_end_capture (live_stream ~func:"Graph.end_capture" stream) graph in
     (* Read before the hook runs: it can synchronize the stream, which drops these records. Read
        after the call, so that the stream is not finalized during it. *)
-    let captured_lifetimes = lifetimes_since baseline !(stream.args_lifetimes) in
+    let records = !(stream.args_lifetimes) in
     own_created "hip_stream_end_capture" status
       ~release:(fun () -> check "hip_graph_destroy" @@ Hip.hip_graph_destroy !@graph)
       (fun () ->
+        (* This can overflow the stack on a long capture, so it runs where the graph is released. *)
+        let captured_lifetimes = lifetimes_since baseline records in
         let result = Graph { graph = !@graph; destroyed = Atomic.make false; captured_lifetimes } in
         Gc.finalise (finalize destroy) result;
         result)
