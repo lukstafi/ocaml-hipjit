@@ -55,6 +55,12 @@ Bindings to AMD HIP (`amdhip64`) and hiprtc, deliberately mirroring
   `Context.synchronize` uses `hipDeviceSynchronize`, `Context.set_limit` uses `hipDeviceSetLimit`.
 - Events have no CUDA "external" flags; `release_stream` needs no context switching (HIP tracks
   the event's device internally).
+- A stream's allocation must not hold the stream (a launch makes the stream hold the allocation):
+  its finalizer holds only the handle and a `stream_gate`. It calls `hipFreeAsync` while the handle
+  exists and `hipFree` once `Stream.destroy` has drained the stream. ROCm 7.1's `hipFree` does not
+  wait for pool memory, whatever its documentation says, and its `hipFreeAsync` dereferences a
+  destroyed stream. An unreleased `Delimited_event` does hold its stream, whose finalizer destroys
+  the event; that plain cycle is collected, as no finalizer closure is part of it.
 - Most `hipModuleLoadDataEx` JIT options are ignored by the AMD runtime (kept for compatibility).
 
 ## SDK discovery (delegated to conf-hip)
@@ -138,6 +144,8 @@ compile), then with the SDK directory moved away (must start; hiprtc raises `Lib
   on load; they set no PATH (the loader finds the SDK).
 - `test/test_provenance.ml` prints only machine-independent facts; run it with
   `HIPJIT_SHOW_PROVENANCE=true` to dump the actual libraries, driver and firmware values.
+- `test/test_dropped_stream` (GPU): the clean-up calls HIP receives, in order, when a stream and
+  its allocation are dropped, freed or destroyed in each combination.
 - `test/std_streams` (GPU: the `fclose` needs `hipInit`): installs a `fopencookie` C stderr,
   initializes HIP, restores glibc's stream; an extra output line means the runtime closed the
   program's stream at exit.
