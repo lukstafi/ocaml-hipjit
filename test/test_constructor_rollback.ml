@@ -154,11 +154,32 @@ let contexts () =
   List.iter Context.push_current stack;
   (name current, List.map name stack)
 
+(* [left] is what the hook leaves of the caller's stack. With one device all entries are equal, so
+   only their number can go wrong. *)
 let test_contexts device =
-  let before = contexts () in
-  rolls_back "Context.create" ~call:"hip_ctx_create" ~expected:[ "hip_ctx_destroy" ] (fun () ->
-      Context.create [ Context.SCHED_AUTO ] device);
-  verdict "Context.create leaves the caller's context and context stack" (contexts () = before);
+  let create ?(on_create = ignore) ?(calls = []) label ~left =
+    let current, stack = contexts () in
+    rolls_back label ~call:"hip_ctx_create" ~on_create ~expected:(calls @ [ "hip_ctx_destroy" ])
+      (fun () -> Context.create [ Context.SCHED_AUTO ] device);
+    let after = contexts () in
+    verdict (label ^ ": context stack")
+      (after = (current, left stack))
+      ~detail:(show (snd after))
+  in
+  let pop () = ignore (Context.pop_current () : Context.t) in
+  let push () = Context.push_current (Context.get_current ()) in
+  let popped = "hip_ctx_pop_current" in
+  create "Context.create" ~left:Fun.id;
+  create "Context.create whose hook popped the new context" ~on_create:pop ~calls:[ popped ]
+    ~left:Fun.id;
+  create "Context.create whose hook also popped the caller's"
+    ~on_create:(fun () ->
+      pop ();
+      pop ())
+    ~calls:[ popped; popped ] ~left:List.tl;
+  create "Context.create whose hook pushed another context" ~on_create:push
+    ~calls:[ "hip_ctx_get_current"; "hip_ctx_push_current" ]
+    ~left:(fun stack -> fst (contexts ()) :: stack);
   rolls_back "Context.get_primary" ~call:"hip_device_primary_ctx_retain"
     ~expected:[ "hip_device_primary_ctx_release" ] (fun () -> Context.get_primary device)
 
@@ -277,6 +298,23 @@ let test_pool_allocations stream =
         "hip_free";
       ]
     (fun () -> Stream.mem_alloc doomed ~size_in_bytes);
+  (* The hook of a free allocates on the same stream. That free still holds the handle when the
+     allocation's hook destroys the stream, so the handle is valid for the rollback. *)
+  let doomed = Stream.create () in
+  let first = Stream.mem_alloc doomed ~size_in_bytes in
+  rolls_back "Stream.mem_alloc on a stream whose destruction another free delays"
+    ~call:"hip_malloc_async"
+    ~on_create:(fun () -> Stream.destroy doomed)
+    ~expected:[ "hip_stream_synchronize"; "hip_free_async"; "hip_stream_destroy" ]
+    (fun () ->
+      let outer = Option.get !hip_call_hook and nested = ref false in
+      let hook ~message ~status =
+        if message = "hip_free_async" && not !nested then (
+          nested := true;
+          ignore (Stream.mem_alloc doomed ~size_in_bytes : Deviceptr.t))
+        else outer ~message ~status
+      in
+      with_hook hook (fun () -> Stream.mem_free doomed first));
   (* A [hipFreeAsync] would go to the default stream of the device that the hook left current. *)
   rolls_back "Stream.mem_alloc on the default stream" ~call:"hip_malloc_async"
     ~expected:[ "hip_free" ] (fun () -> Stream.mem_alloc Stream.no_stream ~size_in_bytes)

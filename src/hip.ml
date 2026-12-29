@@ -620,14 +620,42 @@ module Context = struct
 
   let destroy ctx = check "hip_ctx_destroy" @@ Hip.hip_ctx_destroy ctx
 
+  (* Runs [f] on the thread's context stack, listed bottom first, while HIP's own is empty. Puts
+     back the stack that [f] returns, and the current device. HIP cannot list the stack otherwise.
+     The hook does not see these calls, since it could change the stack between them. *)
+  let with_drained_stack f =
+    let open Ctypes in
+    let slot () = allocate_n hip_context ~count:1 in
+    let rec drain above =
+      let ctx = slot () in
+      if is_success @@ Hip.hip_ctx_pop_current ctx then drain (!@ctx :: above) else above
+    in
+    let current = slot () in
+    let known = is_success @@ Hip.hip_ctx_get_current current in
+    let result, stack = f (drain []) in
+    List.iter (fun ctx -> ignore (Hip.hip_ctx_push_current ctx : hip_result)) stack;
+    (* A push also changes the current device, and a pop does not change it back. *)
+    if known && is_success @@ Hip.hip_ctx_push_current !@current then
+      ignore (Hip.hip_ctx_pop_current (slot ()) : hip_result);
+    result
+
   let create (flags : flags) device =
     let open Ctypes in
     let ctx = allocate_n hip_context ~count:1 in
     let open Unsigned.UInt in
     let flags = List.fold_left (fun flags flag -> Infix.(flags lor uint_of_flag flag)) zero flags in
+    let below = with_drained_stack (fun stack -> (List.length stack, stack)) in
     let status = Hip.hip_ctx_create ctx flags device in
-    own_created "hip_ctx_create" status
-      ~release:(fun () -> destroy !@ctx)
+    (* hipCtxDestroy pops the top entry if it is for the same device, whoever pushed it. The hook
+       can have popped the new entry or pushed others onto it, so find it by its position. *)
+    let release () =
+      let is_new i entry = i = below && ptr_compare entry !@ctx = 0 in
+      check "hip_ctx_destroy"
+      @@ with_drained_stack (fun stack ->
+             let status = Hip.hip_ctx_destroy !@ctx in
+             (status, List.filteri (fun i entry -> not (is_new i entry)) stack))
+    in
+    own_created "hip_ctx_create" status ~release
       (fun () ->
         let ctx = !@ctx in
         Stdlib.Gc.finalise (finalize destroy) ctx;
@@ -811,17 +839,21 @@ module Deviceptr = struct
     if Atomic.compare_and_set freed false true then
       check_free handle "hip_free" @@ Hip.hip_free @@ voidp_of_memptr ptr
 
-  let mem_alloc ~size_in_bytes =
-    let open Ctypes in
-    let deviceptr = allocate_n hip_deviceptr ~count:1 in
-    let status = Hip.hip_malloc deviceptr @@ Unsigned.Size_t.of_int size_in_bytes in
-    let own () =
-      let result = Deviceptr { ptr = memptr_of_voidp !@deviceptr; freed = Atomic.make false } in
-      Gc.finalise (finalize mem_free) result;
+  (* [own_created] for memory that its finalizer frees with [free]. A rollback frees it with
+     [rollback], through a wrapper whose finalizer retries a free that the driver refuses. *)
+  let own_allocation message status deviceptr ~rollback free =
+    let own free () =
+      let ptr = memptr_of_voidp Ctypes.(!@deviceptr) in
+      let result = Deviceptr { ptr; freed = Atomic.make false } in
+      Gc.finalise (finalize free) result;
       result
     in
-    (* The wrapper's finalizer retries a free that the driver refuses. *)
-    own_created "hip_malloc" status ~release:(fun () -> mem_free (own ())) own
+    own_created message status ~release:(fun () -> rollback (own rollback ())) (own free)
+
+  let mem_alloc ~size_in_bytes =
+    let deviceptr = Ctypes.allocate_n hip_deviceptr ~count:1 in
+    let status = Hip.hip_malloc deviceptr @@ Unsigned.Size_t.of_int size_in_bytes in
+    own_allocation "hip_malloc" status deviceptr ~rollback:mem_free mem_free
 
   let memcpy_H_to_D_unsafe ~dst:(Deviceptr { ptr = dst; freed }) ~(src : unit Ctypes.ptr)
       ~size_in_bytes =
@@ -1108,16 +1140,10 @@ module Stream = struct
     keep_alive stream
 
   let mem_alloc stream ~size_in_bytes =
-    let open Ctypes in
-    let deviceptr = allocate_n hip_deviceptr ~count:1 in
+    let deviceptr = Ctypes.allocate_n hip_deviceptr ~count:1 in
     let status =
       Hip.hip_malloc_async deviceptr (Unsigned.Size_t.of_int size_in_bytes)
         (live_stream ~func:"Stream.mem_alloc" stream)
-    in
-    let own free () =
-      let result = Deviceptr { ptr = memptr_of_voidp !@deviceptr; freed = Atomic.make false } in
-      Gc.finalise (finalize free) result;
-      result
     in
     (* The finalizer must not hold [stream]: a launch makes the stream hold the allocation, and
        neither would ever be collected. *)
@@ -1129,10 +1155,7 @@ module Stream = struct
       if stream == no_stream then Deviceptr.mem_free
       else free_through ~unused:true stream.stream stream.gate
     in
-    (* The wrapper's finalizer retries a free that the driver refuses. *)
-    own_created "hip_malloc_async" status
-      ~release:(fun () -> rollback (own rollback ()))
-      (own free)
+    Deviceptr.own_allocation "hip_malloc_async" status deviceptr ~rollback free
 
   let memcpy_H_to_D_unsafe ~dst:(Deviceptr { ptr = dst; freed }) ~(src : unit Ctypes.ptr)
       ~size_in_bytes stream =
@@ -1568,10 +1591,11 @@ module Graph = struct
     let open Ctypes in
     let baseline = match stream.capture_baseline with Some b -> b | None -> [] in
     stream.capture_baseline <- None;
-    (* Read before the hook runs: it can synchronize the stream, which drops these records. *)
-    let captured_lifetimes = lifetimes_since baseline !(stream.args_lifetimes) in
     let graph = allocate_n hip_graph ~count:1 in
     let status = Hip.hip_stream_end_capture (live_stream ~func:"Graph.end_capture" stream) graph in
+    (* Read before the hook runs: it can synchronize the stream, which drops these records. Read
+       after the call, so that the stream is not finalized during it. *)
+    let captured_lifetimes = lifetimes_since baseline !(stream.args_lifetimes) in
     own_created "hip_stream_end_capture" status
       ~release:(fun () -> check "hip_graph_destroy" @@ Hip.hip_graph_destroy !@graph)
       (fun () ->

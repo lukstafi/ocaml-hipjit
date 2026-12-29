@@ -67,7 +67,9 @@ Bindings to AMD HIP (`amdhip64`) and hiprtc, deliberately mirroring
   new resource if the hook raises. Unlike in cudajit, no such release needs a context: ROCm 7.1 finds
   the device from the handle or pointer. The exception would be `hipFreeAsync` on the default stream,
   which is the current device's, so `Stream.mem_alloc` rolls that back with `hipFree`.
-  `hipCtxDestroy` pops the thread's top context if it is the same device's (a context is the device).
+  A context is the device, and `hipCtxDestroy` pops the thread's top context if it is the same
+  device's, whoever pushed it: `Context.create` rolls back with the stack drained. Its finalizer
+  still has that effect.
 - Most `hipModuleLoadDataEx` JIT options are ignored by the AMD runtime (kept for compatibility).
 
 ## SDK discovery (delegated to conf-hip)

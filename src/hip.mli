@@ -284,11 +284,9 @@ module Context : sig
   (** NOTE: on HIP this is deprecated; prefer {!get_primary}. The context is destroyed when it is
       garbage-collected.
 
-      HIP has one context per device, and creating it pushes it on the thread's context stack.
-      Destroying it pops the top of the stack if that is the same device's context. So if
-      {!hip_call_hook} raises after the creation, the stack is as before the call, unless the hook
-      has already popped the new context: then the destruction also pops an entry of the caller's
-      for the same device. *)
+      Creating the context also pushes it on the thread's context stack. If {!hip_call_hook} raises
+      after the creation, that entry is removed if it is still there. The current device and the
+      other entries stay as the hook left them. *)
 
   val get_primary : Device.t -> t
   (** The primary context of the given device, retained. The primary context reference is released
@@ -583,8 +581,10 @@ module Stream : sig
       since work may still use it.
 
       If {!hip_call_hook} raises after the allocation, the memory is freed immediately:
-      stream-ordered, or with [hipFree] on {!no_stream} and when the hook has destroyed the stream,
-      synchronized or not. If the driver refuses the free, a finalizer retries it. *)
+      stream-ordered, or with [hipFree] on {!no_stream} and once the driver has destroyed the
+      stream, synchronized or not. When the hook calls {!destroy} but an earlier free delays the
+      driver destruction, the free is still stream-ordered. If the driver refuses the free, a
+      finalizer retries it. *)
 
   val mem_free : t -> Deviceptr.t -> unit
   (** Stream-ordered free with the retry and concurrency rules of {!Deviceptr.mem_free}.
