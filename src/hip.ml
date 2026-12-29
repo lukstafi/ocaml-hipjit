@@ -620,43 +620,14 @@ module Context = struct
 
   let destroy ctx = check "hip_ctx_destroy" @@ Hip.hip_ctx_destroy ctx
 
-  (* Runs [f] on the thread's context stack, listed bottom first, while HIP's own is empty. Puts
-     back the stack that [f] returns, and the current device. HIP cannot list the stack otherwise.
-     The hook does not see these calls, since it could change the stack between them. *)
-  let with_drained_stack f =
-    let open Ctypes in
-    let slot () = allocate_n hip_context ~count:1 in
-    let rec drain above =
-      let ctx = slot () in
-      if is_success @@ Hip.hip_ctx_pop_current ctx then drain (!@ctx :: above) else above
-    in
-    let current = slot () in
-    let known = is_success @@ Hip.hip_ctx_get_current current in
-    let result, stack = f (drain []) in
-    List.iter (fun ctx -> ignore (Hip.hip_ctx_push_current ctx : hip_result)) stack;
-    (* A push also changes the current device, and a pop does not change it back. *)
-    if known && is_success @@ Hip.hip_ctx_push_current !@current then
-      ignore (Hip.hip_ctx_pop_current (slot ()) : hip_result);
-    result
-
   let create (flags : flags) device =
     let open Ctypes in
     let ctx = allocate_n hip_context ~count:1 in
     let open Unsigned.UInt in
     let flags = List.fold_left (fun flags flag -> Infix.(flags lor uint_of_flag flag)) zero flags in
-    let below = with_drained_stack (fun stack -> (List.length stack, stack)) in
     let status = Hip.hip_ctx_create ctx flags device in
-    (* hipCtxDestroy pops the top entry if it is for the same device, whoever pushed it. The hook
-       can have popped the new entry or pushed others onto it, so find it by its position. That also
-       finds it when the hook popped it and pushed it back: HIP has one context per device. *)
-    let release () =
-      let is_new i entry = i = below && ptr_compare entry !@ctx = 0 in
-      check "hip_ctx_destroy"
-      @@ with_drained_stack (fun stack ->
-             let status = Hip.hip_ctx_destroy !@ctx in
-             (status, List.filteri (fun i entry -> not (is_new i entry)) stack))
-    in
-    own_created "hip_ctx_create" status ~release
+    own_created "hip_ctx_create" status
+      ~release:(fun () -> destroy !@ctx)
       (fun () ->
         let ctx = !@ctx in
         Stdlib.Gc.finalise (finalize destroy) ctx;

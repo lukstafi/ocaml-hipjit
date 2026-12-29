@@ -68,8 +68,8 @@ Bindings to AMD HIP (`amdhip64`) and hiprtc, deliberately mirroring
   the device from the handle or pointer. The exception would be `hipFreeAsync` on the default stream,
   which is the current device's, so `Stream.mem_alloc` rolls that back with `hipFree`.
   A context is the device, and `hipCtxDestroy` pops the thread's top context if it is the same
-  device's, whoever pushed it: `Context.create` rolls back with the stack drained. Its finalizer
-  still has that effect.
+  device's, whoever pushed it: the `.mli` of `Context.create` says what that leaves unpromised. HIP
+  cannot list the stack without emptying it, which would expose it to finalizers.
 - Most `hipModuleLoadDataEx` JIT options are ignored by the AMD runtime (kept for compatibility).
 
 ## SDK discovery (delegated to conf-hip)

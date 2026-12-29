@@ -284,10 +284,15 @@ module Context : sig
   (** NOTE: on HIP this is deprecated; prefer {!get_primary}. The context is destroyed when it is
       garbage-collected.
 
-      Creating the context also pushes it on the thread's context stack. If {!hip_call_hook} raises
-      after the creation, that entry is removed if it is still there. The current device and the
-      other entries stay as the hook left them. HIP has one context per device, so if the hook
-      popped the entry and pushed one for the same device in its place, that one is removed. *)
+      Creating the context also pushes it on the thread's context stack. HIP has one context per
+      device, and destroying it pops the top of the stack if that is the same device's context. So
+      if {!hip_call_hook} raises after the creation, the stack is as before the call, provided that
+      the hook left the stack alone. Two cases are not promised:
+      - If the hook popped the new context, an entry of the caller's for the same device is popped
+        too when it is on top.
+      - If the hook pushed another device's context, the new context stays on the stack below it.
+
+      The current device stays as the hook left it in every case. *)
 
   val get_primary : Device.t -> t
   (** The primary context of the given device, retained. The primary context reference is released
