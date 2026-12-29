@@ -86,19 +86,14 @@ let[@inline never] refused_sync ~retry =
   let destroyed = ref false and waited = ref None in
   let hook ~message ~status =
     match message with
-    | "hip_stream_synchronize" -> (
-        match Graph.end_capture stream with
-        | graph -> Graph.destroy graph
-        | exception Hip_error { status; _ }
-          when error_name status = "hipErrorStreamCaptureInvalidated" -> ())
     | "hip_event_synchronize" ->
         waited := Some (is_success status);
         raise (Hook message)
     | "hip_stream_destroy" -> destroyed := is_success status
     | _ -> ()
   in
-  (* Synchronization during capture fails. End capture in the hook so the driver can
-     destroy the stream, leaving no handle on which to wait for the earlier launch. *)
+  (* Synchronization during capture fails. The driver still destroys the stream, leaving no
+     handle on which to wait for the earlier launch. *)
   Graph.begin_capture stream;
   let caught =
     match with_hook hook (fun () -> Stream.destroy stream) with
