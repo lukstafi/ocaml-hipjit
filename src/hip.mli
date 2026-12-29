@@ -35,7 +35,8 @@ exception Hip_error of { status : result; message : string }
     the direct function bindings). *)
 
 exception Use_after_free of { func : string; arg : string }
-(** Raised when a {!Deviceptr.t} is used after {!Deviceptr.mem_free} / {!Stream.mem_free}. *)
+(** Raised instead of calling HIP when argument [arg] of function [func] was already released: a
+    freed {!Deviceptr.t}, a destroyed {!Stream.t}, or a destroyed {!Graph.t} / {!Graph.exec}. *)
 
 exception
   Library_not_found of {
@@ -529,8 +530,15 @@ module Stream : sig
       In that case each owned event is synchronized separately before release. If that wait
       also fails, the event remains usable and its finalizer takes over cleanup.
 
-      If the finalizer of one of the stream's allocations is freeing at the same time, the driver
-      destruction happens when that free is done. *)
+      If {!mem_free} or the finalizer of one of the stream's allocations is freeing at the same
+      time, the driver destruction happens when that free is done, and {!mem_free} raises its error.
+
+      Once destruction starts, every function that would pass the stream to HIP raises
+      {!Use_after_free} instead, also when called from a hook during the destruction. Only
+      {!mem_free} still works. This is no protection from another domain: except for {!mem_free},
+      the caller must ensure that no operation on the stream is running when it is destroyed.
+
+      Destroying {!no_stream} is a no-op. *)
 
   val get_device : t -> Device.t
   val get_device_id : t -> int
@@ -556,7 +564,13 @@ module Stream : sig
 
   val mem_free : t -> Deviceptr.t -> unit
   (** Stream-ordered free with the retry and concurrency rules of {!Deviceptr.mem_free}.
-      A successful enqueue leaves {!Deviceptr.is_freed} true. *)
+      A successful enqueue leaves {!Deviceptr.is_freed} true.
+
+      After {!destroy}, this frees by the rule of the allocation's finalizer (see {!mem_alloc}):
+      with [hipFree], or not at all if destruction could not synchronize the stream. In the latter
+      case {!Deviceptr.is_freed} stays false, and a caller who knows that the device is done with
+      the memory can call {!Deviceptr.mem_free}. It is safe to destroy the stream on another domain
+      during this call. *)
 
   val memcpy_H_to_D :
     ?host_offset:int ->

@@ -57,10 +57,12 @@ Bindings to AMD HIP (`amdhip64`) and hiprtc, deliberately mirroring
   the event's device internally).
 - A stream's allocation must not hold the stream (a launch makes the stream hold the allocation):
   its finalizer holds only the handle and a `stream_gate`. It calls `hipFreeAsync` while the handle
-  exists and `hipFree` once `Stream.destroy` has drained the stream. ROCm 7.1's `hipFree` does not
-  wait for pool memory, whatever its documentation says, and its `hipFreeAsync` dereferences a
-  destroyed stream. An unreleased `Delimited_event` does hold its stream, whose finalizer destroys
-  the event; that plain cycle is collected, as no finalizer closure is part of it.
+  exists and `hipFree` once `Stream.destroy` has drained the stream; `Stream.mem_free` does the
+  same. Every other call takes the handle from `live_stream`, which raises once destruction starts.
+  ROCm 7.1's `hipFree` does not wait for pool memory, whatever its documentation says, and its
+  `hipFreeAsync` dereferences a destroyed stream. An unreleased `Delimited_event` does hold its
+  stream, whose finalizer destroys the event; that plain cycle is collected, as no finalizer closure
+  is part of it.
 - Most `hipModuleLoadDataEx` JIT options are ignored by the AMD runtime (kept for compatibility).
 
 ## SDK discovery (delegated to conf-hip)
@@ -146,6 +148,10 @@ compile), then with the SDK directory moved away (must start; hiprtc raises `Lib
   `HIPJIT_SHOW_PROVENANCE=true` to dump the actual libraries, driver and firmware values.
 - `test/test_dropped_stream` (GPU): the clean-up calls HIP receives, in order, when a stream and
   its allocation are dropped, freed or destroyed in each combination.
+- `test/test_destroyed_stream` (GPU): each operation that takes a stream raises on a destroyed one,
+  with no HIP call. Its first pass destroys the stream inside a finalizer's free, which keeps the
+  handle valid, so an unguarded operation is reported rather than crashing. A new operation taking a
+  stream goes on its list.
 - `test/std_streams` (GPU: the `fclose` needs `hipInit`): installs a `fopencookie` C stderr,
   initializes HIP, restores glibc's stream; an extra output line means the runtime closed the
   program's stream at exit.

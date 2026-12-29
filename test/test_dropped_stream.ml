@@ -37,6 +37,8 @@ let collect () =
 
 (* Runs [f], collects, and compares the clean-up calls that HIP accepted or refused. *)
 let test name ?(on_call = fun _ -> ()) ~accept f =
+  (* Before running, so that a crash in the driver names its case. *)
+  Printf.printf "%s: %!" name;
   let calls = ref [] in
   let live = Stream.get_total_live_streams () in
   let hook ~message ~status =
@@ -56,7 +58,7 @@ let test name ?(on_call = fun _ -> ()) ~accept f =
   if not (List.mem calls accept) then
     failwith (Printf.sprintf "%s: unexpected clean-up [%s]" name (String.concat "; " calls));
   if Stream.get_total_live_streams () <> live then failwith (name ^ ": wrong live count");
-  Printf.printf "%s: PASS\n%!" name
+  print_endline "PASS"
 
 let[@inline never] drop_both ?kernel () =
   let stream = Stream.create () in
@@ -76,10 +78,9 @@ let[@inline never] record_and_drop kernel =
   launch kernel stream (Stream.mem_alloc stream ~size_in_bytes);
   Delimited_event.record stream
 
-(* The allocation stays reachable until the stream is destroyed. *)
-let[@inline never] destroy_capturing kept =
+(* The allocation stays reachable until [finish] returns. *)
+let[@inline never] destroy_capturing finish =
   let stream = Stream.create () in
-  kept := Some stream;
   let ptr = Stream.mem_alloc stream ~size_in_bytes in
   Graph.begin_capture stream;
   let refused =
@@ -87,14 +88,9 @@ let[@inline never] destroy_capturing kept =
     | () -> false
     | exception Hip_error { message = "hip_stream_synchronize"; _ } -> true
   in
-  ignore (Sys.opaque_identity ptr);
-  if not refused then failwith "synchronization succeeded during capture"
-
-let end_capture stream =
-  match Graph.end_capture stream with
-  | graph -> Graph.destroy graph
-  | exception Hip_error { status; _ }
-    when error_name status = "hipErrorStreamCaptureInvalidated" -> ()
+  if not refused then failwith "synchronization succeeded during capture";
+  finish stream ptr;
+  ignore (Sys.opaque_identity ptr)
 
 let () =
   init ();
@@ -167,11 +163,45 @@ let () =
         else if message = destroy then handed_over := !returned)
       (fun () -> ignore (drop_alloc ()));
     if not !handed_over then failwith "the stream was destroyed under the finalizer";
-    (* HIP refuses to synchronize a stream during its capture. Ending the capture in the hook lets
-       the driver destroy the stream, which leaves no way to tell when the memory is idle. *)
+    (* The same for an explicit free, whose own exception then comes before the destruction's. *)
+    handed_over := false;
+    returned := false;
+    test "destroy during an explicit free"
+      ~accept:[ [ free_async; sync; destroy ] ]
+      ~on_call:(fun message ->
+        if message = free_async then (
+          (match Stream.destroy (Option.get !kept) with
+          | () -> returned := true
+          | exception Not_found -> ());
+          raise Exit)
+        else if message = destroy then (
+          handed_over := !returned;
+          raise Not_found))
+      (fun () ->
+        let stream = Stream.create () in
+        kept := Some stream;
+        let ptr = Stream.mem_alloc stream ~size_in_bytes in
+        match Stream.mem_free stream ptr with
+        | () -> failwith "the free's exception was lost"
+        | exception Exit -> ());
+    if not !handed_over then failwith "the stream was destroyed under the explicit free";
+    kept := None;
+    test "explicit free after destroy"
+      ~accept:[ [ sync; destroy; free ] ]
+      (fun () ->
+        drop_after kernel (fun stream ptr ->
+            Stream.destroy stream;
+            Stream.mem_free stream ptr;
+            if not (Deviceptr.is_freed ptr) then failwith "the explicit free did nothing"));
+    (* HIP refuses to synchronize a stream during its capture, but destroys it. That leaves no way
+       to tell when the memory is idle. *)
     test "allocation dropped after a refused synchronization"
       ~accept:[ [ sync ^ " refused"; destroy ] ]
-      ~on_call:(fun message -> if message = sync then end_capture (Option.get !kept))
-      (fun () -> destroy_capturing kept);
-    kept := None;
+      (fun () -> destroy_capturing (fun _ _ -> ()));
+    test "explicit free after a refused synchronization"
+      ~accept:[ [ sync ^ " refused"; destroy ] ]
+      (fun () ->
+        destroy_capturing (fun stream ptr ->
+            Stream.mem_free stream ptr;
+            if Deviceptr.is_freed ptr then failwith "a kept allocation is reported as freed"));
     ignore (Sys.opaque_identity ctx)

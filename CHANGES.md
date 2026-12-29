@@ -4,6 +4,12 @@
 
 ### Fixed
 
+- An operation on a destroyed stream raises `Use_after_free` instead of passing the dead handle to
+  HIP, which ROCm 7.1 uses unchecked. This covers the functions of `Stream`, `Event`,
+  `Delimited_event` and `Graph` that take a stream. `Stream.mem_free` still frees the memory, with
+  `hipFree`, unless `Stream.destroy` could not synchronize the stream. `Stream.destroy` of
+  `Stream.no_stream` is now a no-op (#20).
+
 - A stream dropped after a launch without synchronizing is now collected, and so are its own
   allocations among the launch's arguments. They kept each other alive until the process ended.
   An allocation no longer keeps its stream alive, but an unreleased `Delimited_event` now does.
