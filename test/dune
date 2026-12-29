@@ -163,3 +163,14 @@
   (pipe-stdout
    (run %{test})
    (run ./filter_output.exe))))
+
+(test
+ (name test_constructor_rollback)
+ (modules test_constructor_rollback)
+ (enabled_if
+  (<> %{env:HIPJIT_NO_GPU=false} true))
+ (libraries hip hiprtc ctypes sexplib0)
+ (action
+  (pipe-stdout
+   (run %{test})
+   (run ./filter_output.exe))))
