@@ -558,19 +558,21 @@ module Stream : sig
 
       The allocation does not keep the stream alive. A stream dropped after a launch is finalized
       (see {!create}), which releases the launch's arguments to be collected in turn. Once the
-      stream is destroyed, the allocation's finalizer uses [hipFree]. If destruction could not
-      synchronize the stream, that finalizer does not free the memory, since work may still use
-      it. *)
+      driver has destroyed the stream (see {!destroy}), the allocation's finalizer uses [hipFree].
+      If destruction could not synchronize the stream, that finalizer does not free the memory,
+      since work may still use it. *)
 
   val mem_free : t -> Deviceptr.t -> unit
   (** Stream-ordered free with the retry and concurrency rules of {!Deviceptr.mem_free}.
       A successful enqueue leaves {!Deviceptr.is_freed} true.
 
-      After {!destroy}, this frees by the rule of the allocation's finalizer (see {!mem_alloc}):
-      with [hipFree], or not at all if destruction could not synchronize the stream. In the latter
-      case {!Deviceptr.is_freed} stays false, and a caller who knows that the device is done with
-      the memory can call {!Deviceptr.mem_free}. It is safe to destroy the stream on another domain
-      during this call. *)
+      Once the driver has destroyed the stream, this frees by the rule of the allocation's
+      finalizer (see {!mem_alloc}): with [hipFree], or not at all if {!destroy} could not
+      synchronize the stream. In the latter case {!Deviceptr.is_freed} stays false, and a caller
+      who knows that the device is done with the memory can call {!Deviceptr.mem_free}. When
+      {!destroy} has returned but an earlier free delays the driver destruction, the free is still
+      stream-ordered, whether or not the synchronization succeeded. It is safe to destroy the
+      stream on another domain during this call. *)
 
   val memcpy_H_to_D :
     ?host_offset:int ->

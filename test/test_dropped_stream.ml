@@ -78,17 +78,20 @@ let[@inline never] record_and_drop kernel =
   launch kernel stream (Stream.mem_alloc stream ~size_in_bytes);
   Delimited_event.record stream
 
-(* The allocation stays reachable until [finish] returns. *)
-let[@inline never] destroy_capturing finish =
-  let stream = Stream.create () in
-  let ptr = Stream.mem_alloc stream ~size_in_bytes in
+let destroy_refusing stream =
   Graph.begin_capture stream;
   let refused =
     match Stream.destroy stream with
     | () -> false
     | exception Hip_error { message = "hip_stream_synchronize"; _ } -> true
   in
-  if not refused then failwith "synchronization succeeded during capture";
+  if not refused then failwith "synchronization succeeded during capture"
+
+(* The allocation stays reachable until [finish] returns. *)
+let[@inline never] destroy_capturing finish =
+  let stream = Stream.create () in
+  let ptr = Stream.mem_alloc stream ~size_in_bytes in
+  destroy_refusing stream;
   finish stream ptr;
   ignore (Sys.opaque_identity ptr)
 
@@ -186,6 +189,36 @@ let () =
         | exception Exit -> ());
     if not !handed_over then failwith "the stream was destroyed under the explicit free";
     kept := None;
+    (* While one free holds the handle, another one also uses it, as before the destruction: a
+       stream-ordered free needs no finished synchronization. *)
+    let second_free name ~accept ~destroy_first ~accepted =
+      let nested = ref ignore in
+      test name ~accept
+        ~on_call:(fun message ->
+          if message = free_async then (
+            let free_second = !nested in
+            nested := ignore;
+            free_second ()))
+        (fun () ->
+          let stream = Stream.create () in
+          let first = Stream.mem_alloc stream ~size_in_bytes in
+          let second = Stream.mem_alloc stream ~size_in_bytes in
+          nested :=
+            (fun () ->
+              destroy_first stream;
+              match Stream.mem_free stream second with
+              | () -> ()
+              | exception Hip_error { message = "hip_free_async"; _ } when not accepted -> ());
+          Stream.mem_free stream first;
+          if Deviceptr.is_freed second <> accepted then failwith (name ^ ": wrong flag"))
+    in
+    second_free "second free while the first holds the handle"
+      ~accept:[ [ free_async; sync; free_async; destroy ] ]
+      ~destroy_first:Stream.destroy ~accepted:true;
+    (* The capture that makes HIP refuse to synchronize makes it refuse the second free too. *)
+    second_free "second free after a refused synchronization"
+      ~accept:[ [ free_async; sync ^ " refused"; free_async ^ " refused"; destroy ] ]
+      ~destroy_first:destroy_refusing ~accepted:false;
     test "explicit free after destroy"
       ~accept:[ [ sync; destroy; free ] ]
       (fun () ->
