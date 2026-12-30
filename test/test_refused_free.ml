@@ -119,6 +119,26 @@ let test_default_stream () =
       done);
   if !calls <> [ (query, false, false); (query, false, false) ] then
     failwith "default stream: a refusal must clear the flag before the hook and stop the free";
+  (* An exception at any allocation of the free leaves the flag clear too. *)
+  let raised = ref 0 in
+  let rec from offset =
+    let more =
+      match
+        Test_support.with_nested_at offset
+          ~nested:(fun () -> raise Exit)
+          (fun () -> try Stream.mem_free Stream.no_stream ptr with Hip_error _ -> ())
+      with
+      | more -> more
+      | exception Exit ->
+          incr raised;
+          true
+    in
+    if Deviceptr.is_freed ptr then
+      failwith "default stream: an exception during the free set the flag";
+    if more then from (offset + 5)
+  in
+  from 0;
+  if !raised = 0 then failwith "default stream: no finalizer raised during the free";
   if Device.get_ordinal (Device.get_current ()) <> Device.get_ordinal device then
     failwith "default stream: a refusal changed the current device"
 

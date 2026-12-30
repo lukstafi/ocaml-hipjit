@@ -83,6 +83,8 @@ Bindings to AMD HIP (`amdhip64`) and hiprtc, deliberately mirroring
 - `hipFreeAsync` takes the NULL stream as the current device's, whatever the memory's device is, so
   `Stream.free_on_default_stream` (explicit frees and finalizers) makes current the device that
   `hipPointerGetAttribute` names: the one `hipFreeAsync` itself uses to find the memory's pool.
+  The C stub `hip_ffi/free_on_own_device_stubs.c` makes all the calls, so that no OCaml exception (a
+  finalizer's, at an allocation) can leave the wrong device current or the `freed` flag wrong.
 - `hipFreeAsync` and `hipMallocAsync` on the NULL stream crash during any graph capture (NULL
   dereference; ROCm 6.4.0 to 7.2.4, gfx1102). An explicit call is documented (`Stream.mem_free` in the
   `.mli`), not guarded: the binding knows only the captures it started.

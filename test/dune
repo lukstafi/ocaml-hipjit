@@ -114,7 +114,7 @@
  (modules test_refused_free)
  (enabled_if
   (<> %{env:HIPJIT_NO_GPU=false} true))
- (libraries hip hip_ffi ctypes)
+ (libraries hip hip_ffi ctypes test_support)
  (action
   (pipe-stdout
    (run %{test})
@@ -191,7 +191,7 @@
  (modules test_capture_releases)
  (enabled_if
   (<> %{env:HIPJIT_NO_GPU=false} true))
- (libraries hip hiprtc sexplib0 threads.posix)
+ (libraries hip hiprtc sexplib0 threads.posix test_support)
  (action
   (pipe-stdout
    (run %{test})

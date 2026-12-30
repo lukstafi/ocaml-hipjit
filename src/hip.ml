@@ -1200,40 +1200,11 @@ module Stream = struct
      The hook can raise or change the current device, so it hears of the calls only after the
      last. *)
   let free_on_default_stream (Deviceptr { ptr; freed } as handle) =
-    if Atomic.compare_and_set freed false true then (
-      let address = voidp_of_memptr ptr in
-      let open Ctypes in
-      let own = allocate int 0 and previous = allocate int 0 in
-      let calls = ref [] in
-      let call message status =
-        calls := (message, status) :: !calls;
-        is_success status
-      in
-      let submitted = ref false in
-      let accepted =
-        try
-          call "hip_pointer_get_attribute"
-            (Hip.hip_pointer_get_attribute (to_voidp own) HIP_POINTER_ATTRIBUTE_DEVICE_ORDINAL
-               address)
-          && call "hip_get_device" (Hip.hip_get_device previous)
-          && call "hip_set_device" (Hip.hip_set_device !@own)
-          && Fun.protect
-               ~finally:(fun () -> ignore (call "hip_set_device" (Hip.hip_set_device !@previous)))
-               (fun () ->
-                 submitted := true;
-                 call "hip_free_async" (Hip.hip_free_async address no_stream.stream))
-        with exn when not !submitted ->
-          (* No call was refused, but e.g. a finalizer of the caller's raised at an allocation. *)
-          Atomic.set freed false;
-          raise exn
-      in
-      if not accepted then Atomic.set freed false;
-      attempting (fun attempt ->
-          List.iter
-            (fun (message, status) -> attempt (fun () -> check message status))
-            (List.rev !calls);
-          (* See [Deviceptr.check_free]. *)
-          keep_alive handle))
+    let calls = Hip_ffi.C.free_on_own_device (voidp_of_memptr ptr) ~freed in
+    attempting (fun attempt ->
+        List.iter (fun (message, status) -> attempt (fun () -> check message status)) calls;
+        (* See [Deviceptr.check_free]. *)
+        keep_alive handle)
 
   (* What frees an allocation of [stream]. It does not hold the stream itself: see [mem_alloc]. *)
   let free_on stream =
