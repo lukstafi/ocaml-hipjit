@@ -356,6 +356,10 @@ end
 (** A device pointer with associated use-after-free protection and byte-offset arithmetic. *)
 module Deviceptr : sig
   type t
+  (** A pointer to device memory. An operation on a pointer keeps it alive until its HIP call has
+      returned, also when the program does not use the pointer again, so a finalizer cannot free the
+      memory before that. The work of an asynchronous operation can still be pending then: see
+      {!Stream.memcpy_H_to_D}. *)
 
   val sexp_of_t : t -> Sexplib0.Sexp.t
 
@@ -551,7 +555,8 @@ module Module : sig
   val get_global : t -> name:string -> Deviceptr.t * Unsigned.size_t
   (** Retrieves the device pointer and size of the [__device__] global variable with the given
       name. The result does not own its memory (freeing it is a no-op for the module's lifetime;
-      do not call [mem_free] on it). *)
+      do not call [mem_free] on it). The memory belongs to the module. The pointer retains the
+      module, so the module is not unloaded while the pointer is reachable. *)
 end
 
 (** A stream (queue) of asynchronous operations on a specific device, with kernel-argument

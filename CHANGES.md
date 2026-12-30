@@ -4,6 +4,11 @@
 
 ### Fixed
 
+- A memset or a copy on the last use of a `Deviceptr` keeps the pointer alive until the HIP call
+  returns, in `Deviceptr` and in `Stream`. A collection during the call could free the memory first,
+  and HIP then used an address that was free or belonged to another allocation. A pointer from
+  `Module.get_global` now retains its module, whose finalizer would unload the memory (#43).
+
 - The third count of `Stream.total_unreleased_unfinished_delimited_events` is of the events whose work
   is still pending. It used to be of the unreleased events whose work had finished. The documentation
   of `hip_call_hook` now says that a query answered with `HIP_ERROR_NOT_READY` is reported as a
