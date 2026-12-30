@@ -8,7 +8,7 @@ let calls = ref []
 let watched =
   [
     "hip_module_unload"; "hip_free"; "hip_free_async"; "hip_stream_synchronize";
-    "hip_stream_destroy";
+    "hip_stream_destroy"; "hip_ctx_destroy"; "hip_device_primary_ctx_release"; "hip_set_device";
   ]
 
 let record_call ~message ~status =
@@ -40,12 +40,14 @@ let problems = ref []
 let require what ok = if not ok then problems := what :: !problems
 let show calls = "[" ^ String.concat "; " (List.rev calls) ^ "]"
 
-let collect_during_capture () =
+let collect_during_capture ?(at_once = []) () =
   let expected = List.length !values in
   values := [];
   collect ();
   require "the dropped values were not collected" (!finalized = expected);
-  require ("released during the capture: " ^ show !calls) (!calls = [])
+  require
+    ("released during the capture: " ^ show !calls)
+    (List.sort compare !calls = List.sort compare at_once)
 
 let end_capture stream =
   match Graph.end_capture stream with
@@ -60,7 +62,8 @@ let refused error f =
       require (Printf.sprintf "expected %s, got %s" error name) (name = error)
 
 (* Runs [scenario], which drops one value of each kind and ends every capture that it begins, and
-   compares the clean-up calls: those of the values and [own], the scenario's. *)
+   compares the clean-up calls: those of the values and [own], the scenario's. Several values can be
+   finalized in any order. *)
 let run_case ~own kinds scenario =
   values := [];
   finalized := 0;
@@ -69,24 +72,69 @@ let run_case ~own kinds scenario =
   calls := [];
   scenario ();
   let released = !calls in
-  let expected = own @ List.concat_map (fun kind -> kind.releases) kinds in
+  let expected = List.rev (own @ List.concat_map (fun kind -> kind.releases) kinds) in
+  let comparable = match kinds with [ _ ] -> Fun.id | _ -> List.sort compare in
   require
-    (Printf.sprintf "expected the calls %s, saw %s" (show (List.rev expected)) (show released))
-    (List.sort compare released = List.sort compare expected);
+    (Printf.sprintf "expected the calls %s, saw %s" (show expected) (show released))
+    (comparable released = comparable expected);
   collect ();
   require ("released again: " ^ show !calls) (!calls = released)
 
-let case label ?(own = []) kinds scenario =
+let report label run =
   (* Before running, so that a crash in the driver names its case. *)
   Printf.printf "%s: %!" label;
   problems := [];
-  (try run_case ~own kinds scenario
-   with exn -> require ("raised " ^ Printexc.to_string exn) false);
+  (try run () with exn -> require ("raised " ^ Printexc.to_string exn) false);
   match !problems with
   | [] -> print_endline "PASS"
   | problems ->
       failed := true;
       Printf.printf "FAIL, %s\n%!" (String.concat ", " (List.rev problems))
+
+let case label ?(own = []) kinds scenario =
+  report label (fun () -> run_case ~own kinds scenario)
+
+(* Runs [call] with [nested] in a finalizer that a minor collection starts during it, once [offset]
+   more words are allocated. Whether it did. *)
+let with_nested_at offset ~nested call =
+  let inside = ref false and ran = ref false in
+  let[@inline never] arm () =
+    Gc.finalise_last
+      (fun () ->
+        if !inside then (
+          ran := true;
+          nested ()))
+      (ref 0)
+  in
+  Gc.minor ();
+  arm ();
+  while Gc.get_minor_free () > offset do
+    ignore (Sys.opaque_identity (ref 0))
+  done;
+  inside := true;
+  call ();
+  inside := false;
+  !ran
+
+(* [scenario ~overlap] passes its call to [overlap], which runs [nested] at a later allocation of
+   the call each time, until the call has no more. [nested] tells whether it began a capture. *)
+let overlapping label kind ~nested scenario =
+  report label (fun () ->
+      let began = ref 0 in
+      let rec from offset =
+        let ran = ref false in
+        run_case ~own:[] [ kind ]
+          (scenario ~overlap:(fun call ->
+               let before = !began in
+               ran := with_nested_at offset ~nested:(fun () -> if nested () then incr began) call;
+               !began > before));
+        if !ran && !problems = [] then from (offset + 5)
+      in
+      from 0;
+      require "no capture began inside the call" (!began > 0))
+
+let begins stream =
+  match Graph.begin_capture stream with () -> true | exception Hip_error _ -> false
 
 let on_another_thread f =
   let result = ref (Ok ()) in
@@ -136,7 +184,11 @@ let () =
             (fun () ->
               keep (Stream.mem_alloc of_stream ~size_in_bytes);
               Stream.synchronize of_stream);
-          releases = [ "hip_free_async" ];
+          releases =
+            (* On the default stream of the device of the allocation, then back. *)
+            (if of_stream == Stream.no_stream then
+             [ "hip_set_device"; "hip_free_async"; "hip_set_device" ]
+            else [ "hip_free_async" ]);
         };
       ]
     else []
@@ -148,7 +200,7 @@ let () =
       let capture ?(stream = new_stream ()) ?(on_thread = fun f -> f ()) label kinds =
         case (name ^ ", " ^ label) kinds (fun () ->
             Graph.begin_capture ~mode stream;
-            on_thread collect_during_capture;
+            on_thread (fun () -> collect_during_capture ());
             end_capture stream)
       in
       capture "module and memory" both;
@@ -180,6 +232,62 @@ let () =
       Graph.begin_capture stream;
       refused "hipErrorIllegalState" (fun () -> Graph.begin_capture stream);
       collect_during_capture ();
+      end_capture stream);
+  (* The stream takes part in the capture of another one, which alone can end it. *)
+  let stream = new_stream () and joined = new_stream () in
+  let fork = Event.create () and join = Event.create () in
+  case "begin and end refused on a joined stream" both (fun () ->
+      Graph.begin_capture stream;
+      Event.record fork stream;
+      Event.wait joined fork;
+      refused "hipErrorIllegalState" (fun () -> Graph.begin_capture joined);
+      refused "hipErrorStreamCaptureUnmatched" (fun () -> Graph.end_capture joined);
+      Event.record join joined;
+      Event.wait stream join;
+      collect_during_capture ();
+      end_capture stream);
+  let stream = new_stream () in
+  overlapping "begin overlapped by a begin and an end" memory
+    ~nested:(fun () ->
+      let began = begins stream in
+      if began then Graph.destroy (Graph.end_capture stream);
+      began)
+    (fun ~overlap () ->
+      ignore (overlap (fun () -> Graph.begin_capture stream));
+      collect_during_capture ();
+      end_capture stream);
+  let stream = new_stream () in
+  overlapping "end overlapped by a begin" memory
+    ~nested:(fun () -> begins stream)
+    (fun ~overlap () ->
+      Graph.begin_capture stream;
+      if overlap (fun () -> end_capture stream) then (
+        collect_during_capture ();
+        end_capture stream)
+      else (
+        values := [];
+        collect ()));
+  (* Destroying a context can pop the context stack of the thread, so it does not move to another
+     one, and HIP allows it. *)
+  let context =
+    {
+      make =
+        (fun () ->
+          keep (Context.create [] device);
+          ignore (Context.pop_current ()));
+      releases = [ "hip_ctx_destroy" ];
+    }
+  in
+  let primary_context =
+    {
+      make = (fun () -> keep (Context.get_primary device));
+      releases = [ "hip_device_primary_ctx_release" ];
+    }
+  in
+  let stream = new_stream () in
+  case "contexts are not held" [ context; primary_context ] (fun () ->
+      Graph.begin_capture stream;
+      collect_during_capture ~at_once:[ "hip_ctx_destroy"; "hip_device_primary_ctx_release" ] ();
       end_capture stream);
   case "begin refused" both (fun () ->
       refused "hipErrorStreamCaptureUnsupported" (fun () -> Graph.begin_capture Stream.no_stream);
@@ -224,10 +332,13 @@ let () =
       begin_and_drop ();
       values := [];
       collect ());
-  ignore (Sys.opaque_identity ctx);
-  if !failed then exit 1;
   (* The process can exit during a capture that holds a release. *)
-  module_.make ();
-  Graph.begin_capture (new_stream ());
-  values := [];
-  collect ()
+  report "exit during a capture" (fun () ->
+      values := [];
+      finalized := 0;
+      module_.make ();
+      calls := [];
+      Graph.begin_capture (new_stream ());
+      collect_during_capture ());
+  ignore (Sys.opaque_identity ctx);
+  if !failed then exit 1

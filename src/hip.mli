@@ -15,7 +15,7 @@
     Its finalizer always attempts the release.
 
     While a graph capture begun by {!Graph.begin_capture} is open, on any thread and in any mode,
-    finalizers release nothing: see {!Graph.begin_capture}.
+    most finalizers' releases wait: see {!Graph.begin_capture}.
 
     Differences from `cudajit` worth knowing:
     - Device pointers are [void*] on the AMD platform; {!Deviceptr.t} still supports byte-offset
@@ -592,6 +592,9 @@ module Stream : sig
       {!Device.attributes.memory_pools_supported}. The finalizer attempts a stream-ordered free
       and ignores exceptions as in {!Deviceptr.mem_alloc}.
 
+      On {!no_stream} the finalizer frees with the device current that was current at the allocation,
+      whose default stream orders the free, and then makes the previous device current again.
+
       The allocation does not keep the stream alive. A stream dropped after a launch is finalized
       (see {!create}), which releases the launch's arguments to be collected in turn. Once the
       driver has destroyed the stream (see {!destroy}), the allocation's finalizer uses [hipFree].
@@ -800,7 +803,8 @@ module Graph : sig
       garbage collector finalizes while a capture is open, on any thread and in any mode, is
       released when the last open capture ends, by the call that ends it: {!end_capture}, also when
       it raises, or {!Stream.destroy} of the capturing stream. Collecting a capturing stream
-      destroys it at once, which ends its capture. If the process exits during a capture, what
+      destroys it at once, which ends its capture. Contexts are released at once too: HIP allows
+      that during a capture. If the process exits during a capture, what
       waits is left to the exit, like every value that is still alive then.
 
       This covers neither of the following:

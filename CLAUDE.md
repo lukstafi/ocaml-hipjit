@@ -65,10 +65,12 @@ Bindings to AMD HIP (`amdhip64`) and hiprtc, deliberately mirroring
   is part of it.
 - A finalizer's release goes through `finalize`, which holds it while `open_captures` is not zero: HIP
   refuses most releases during a graph capture, and ROCm 7.1 refuses `hipFreeAsync` whichever thread
-  captures in whichever mode. `close_capture` runs what is held; every way out of a capture must
+  captures in whichever mode. `retire_captures` runs what is held; every way out of a capture must
   reach it (`Graph.end_capture`, or `Stream.leave` once the driver destroyed the stream). A capturing
-  stream's own finalizer is never held, since only it can still end that capture. A clean-up that is
-  not a finalizer's uses `quietly`.
+  stream's own finalizer is never held, since only it can still end that capture. A held release can
+  run on another thread, so it must not depend on the current device (`Stream.on_device` for default
+  stream memory) or context stack (context finalizers use `quietly`, which holds nothing, as does any
+  clean-up that is not a finalizer's).
 - A constructor hands its driver call's status to `own_created`, which runs the hook and releases the
   new resource if the hook raises. Unlike in cudajit, no such release needs a context: ROCm 7.1 finds
   the device from the handle or pointer. The exception would be `hipFreeAsync` on the default stream,
