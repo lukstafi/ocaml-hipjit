@@ -298,18 +298,26 @@ module Context : sig
   val sexp_of_flags : flags -> Sexplib0.Sexp.t
 
   val create : flags -> Device.t -> t
-  (** NOTE: on HIP this is deprecated; prefer {!get_primary}. The context is destroyed when it is
-      garbage-collected.
+  (** NOTE: on HIP this is deprecated; prefer {!get_primary}, which stands for the same device and
+      never touches the context stack, not even when its result is garbage-collected.
 
-      Creating the context also pushes it on the thread's context stack. HIP has one context per
-      device, and destroying it pops the top of the stack if that is the same device's context. So
-      if {!hip_call_hook} raises after the creation, the stack is as before the call, provided that
-      the hook left the stack alone. Two cases are not promised:
-      - If the hook popped the new context, an entry of the caller's for the same device is popped
-        too when it is on top.
-      - If the hook pushed another device's context, the new context stays on the stack below it.
+      Creating the context also pushes it on the thread's context stack. The context is destroyed
+      when it is garbage-collected, or at once if {!hip_call_hook} raises after the creation. HIP
+      has one context per device, and destroying it pops the top of the stack if that is the same
+      device's context, whoever pushed it. So the caller's stack can change. In particular:
+      - The garbage collector destroys the context at an arbitrary time, and on the stack of
+        whichever thread runs the finalizer. An entry of that thread's for the same device is popped
+        when it is on top, for example if the context itself was already popped. If another device's
+        context is on top, nothing is popped, and the context's own entry stays if it is still there.
+      - If the hook popped the new context and raises, an entry of the caller's for the same device
+        is popped too when it is on top.
+      - If the hook raises and leaves another device's context above the new one, the new context
+        stays on the stack below it.
 
-      The current device stays as the hook left it in every case. *)
+      If the hook raises but left the stack alone, the stack is as before the call.
+
+      Destroying the context never changes the current device. A lost entry shows up later: a
+      {!pop_current} returns the entry below it, or raises {!Hip_error} if there is none. *)
 
   val get_primary : Device.t -> t
   (** The primary context of the given device, retained. The primary context reference is released

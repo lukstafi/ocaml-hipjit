@@ -79,8 +79,9 @@ Bindings to AMD HIP (`amdhip64`) and hiprtc, deliberately mirroring
   the device from the handle or pointer. The exception would be `hipFreeAsync` on the default stream,
   which is the current device's, so `Stream.mem_alloc` rolls that back with `hipFree`.
   A context is the device, and `hipCtxDestroy` pops the thread's top context if it is the same
-  device's, whoever pushed it: the `.mli` of `Context.create` says what that leaves unpromised. HIP
-  cannot list the stack without emptying it, which would expose it to finalizers.
+  device's, whoever pushed it, but leaves the current device alone: the `.mli` of `Context.create`
+  says what that does to the caller's stack, also from the finalizer. HIP cannot list the stack
+  without emptying it, which would expose it to finalizers.
 - `hipDevicePrimaryCtxReset` and `hipDevicePrimaryCtxRelease` only return success on AMD, so
   clean-ups need no guard against a reset, unlike in cudajit (its #71). `hipDeviceReset` does destroy
   everything: binding it would need that guard.
