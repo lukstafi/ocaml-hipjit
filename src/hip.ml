@@ -658,16 +658,19 @@ end = struct
   let is_drained gate = Atomic.get gate.synchronized = Atomic.get gate.work
 
   (* Counts an attempt to begin a capture. It comes before the driver call, after which another
-     thread's finalizer can already do harm, or end the capture. *)
-  let count_capture gate =
-    Atomic.incr open_captures;
-    Atomic.incr gate.captures
+     thread's finalizer can already do harm, or end the capture.
 
-  (* Takes off a capture that HIP ended or refused to begin, unless the stream's destruction on
-     another domain has done so since HIP's answer. *)
+     Not by [Atomic.incr], here and in [uncount_capture]: it allocates in OCaml 5.5, and a finalizer
+     that raised there would leave a capture counted for good. *)
+  let count_capture gate =
+    ignore (Atomic.fetch_and_add open_captures 1 : int);
+    ignore (Atomic.fetch_and_add gate.captures 1 : int)
+
+  (* Takes off a capture that HIP ended or refused to begin, unless other code began it: that one
+     was never counted. *)
   let uncount_capture gate =
     if Atomic.fetch_and_add gate.captures (-1) > 0 then retire_captures 1
-    else Atomic.incr gate.captures
+    else ignore (Atomic.fetch_and_add gate.captures 1 : int)
 
   let is_capturing gate = Atomic.get gate.captures > 0
 end

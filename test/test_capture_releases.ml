@@ -133,6 +133,19 @@ let new_stream () =
   streams := stream :: !streams;
   stream
 
+(* Begins a capture as other code would, which hipjit knows nothing of. *)
+let begin_uncounted stream =
+  match Stream.sexp_of_t stream with
+  | List [ _; _; List [ Atom "stream"; Atom address ]; _ ] ->
+      let handle = Scanf.sscanf address "@%nx" Ctypes.ptr_of_raw_address in
+      let status =
+        Hip_ffi.C.begin_capture
+          Ctypes.(coerce (ptr void) Hip_ffi.Bindings_types.hip_stream handle)
+          HIP_STREAM_CAPTURE_MODE_GLOBAL ~attempt:ignore ~refused:ignore
+      in
+      require "HIP refused to begin the capture" (status = HIP_SUCCESS)
+  | _ -> failwith "the stream's handle was not found"
+
 let[@inline never] begin_and_drop () = Graph.begin_capture (Stream.create ())
 
 let () =
@@ -410,6 +423,37 @@ let () =
           next_holds other );
     ];
   destruction_at_each_allocation "a capturing stream" ~capturing:true;
+  (* The same for a begin and an end. The capture can be open or not after the exception, so [end_]
+     ends it if it is. The next capture shows a wrong count: one too low lets the release go during
+     it, and one too high keeps the release from ever coming. *)
+  let stream = new_stream () in
+  List.iter
+    (fun (what, prepare, call) ->
+      report (what ^ " with an exception at each allocation") (fun () ->
+          let raised = ref false in
+          let rec from n =
+            let more = ref false in
+            run_case ~own:[] [ memory ] (fun () ->
+                prepare stream;
+                raised := false;
+                more :=
+                  Test_support.at_allocation n
+                    (fun () -> raise Exit)
+                    (fun () -> try call stream with _ -> raised := true);
+                require "the exception was lost" (!raised || not !more);
+                end_ stream;
+                next_holds stream);
+            if !problems <> [] then require (Printf.sprintf "at allocation %d" n) false
+            else if !more then from (n + 1)
+            else require "the call was never interrupted" (n > 1 || not Test_support.has_memprof)
+          in
+          from 1))
+    [
+      ("begin", ignore, begin_);
+      ("end", begin_, fun stream -> ignore (Graph.end_capture stream));
+      ("end of a capture that other code began", begin_uncounted,
+        fun stream -> ignore (Graph.end_capture stream));
+    ];
   (* Destroying a context can pop the context stack of the thread, so it does not move to another
      one, and HIP allows it. *)
   let context =

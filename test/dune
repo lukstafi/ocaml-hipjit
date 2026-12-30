@@ -172,7 +172,7 @@
  (modules test_capture_releases)
  (enabled_if
   (<> %{env:HIPJIT_NO_GPU=false} true))
- (libraries hip hiprtc sexplib0 threads.posix test_support)
+ (libraries hip hip_ffi hiprtc ctypes sexplib0 threads.posix test_support)
  (action
   (run ./filter_output.exe %{exe:test_capture_releases.exe})))
 

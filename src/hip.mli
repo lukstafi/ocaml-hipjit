@@ -954,6 +954,12 @@ module Graph : sig
       A capture is ended by {!end_capture}, also when that raises for an invalidated or unjoined
       capture, or by {!Stream.destroy} of the capturing stream.
 
+      If a finalizer of the program raises during this function or {!end_capture}, the capture may or
+      may not have begun or ended, but finalizers wait for it exactly as long as it is open. This
+      holds for native code. In bytecode, where OCaml can run a finalizer at any function call, the
+      capture can stay counted as open, so that finalizers release nothing for the rest of the
+      process.
+
       In [GLOBAL] or [THREAD_LOCAL] mode, end the capture with {!end_capture} before the stream is
       destroyed or dropped. The driver must not destroy a stream that is still capturing on another
       thread than the one that began the capture, and that is hard to ensure:

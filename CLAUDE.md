@@ -253,8 +253,9 @@ compile), then with the SDK directory moved away (must start; hiprtc raises `Lib
 - `test/test_capture_releases` (GPU): the clean-up calls HIP receives for values collected during a
   graph capture, in each mode and for each way a capture ends, and that a value which another
   finalizer made reachable again meanwhile is as good as new. A new finalized type goes on its list.
-  Also that the streams of an invalidated or unjoined capture are usable afterwards, and that
-  `Stream.destroy` is complete when an exception comes at any of its allocations.
+  Also that the streams of an invalidated or unjoined capture are usable afterwards, that
+  `Stream.destroy` is complete when an exception comes at any of its allocations, and that captures
+  are counted right when one comes at any allocation of a begin or an end.
 - `test/test_capture_queries` (GPU): what each call that asks about a stream or an event, or waits
   for it, does to an open capture, by mode, thread and stream. Its golden is HIP's behavior, not
   ours: if it differs on a new ROCm, change the list at `Graph.begin_capture` in `hip.mli` with it. A
