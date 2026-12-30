@@ -14,8 +14,11 @@ let half = size_in_bytes / 2
    is dropped, and is unloaded after that. A finalizer makes the pointer reachable again first,
    which must not end the hold. *)
 let test_global code =
-  let unloaded = ref false in
-  let hook ~message ~status:_ = if message = "hip_module_unload" then unloaded := true in
+  (* Whether HIP accepted each unload, latest first. *)
+  let unloads = ref [] in
+  let hook ~message ~status =
+    if message = "hip_module_unload" then unloads := is_success status :: !unloads
+  in
   let collect () =
     Gc.full_major ();
     Gc.full_major ()
@@ -29,14 +32,14 @@ let test_global code =
   get_and_drop ();
   collect ();
   collect ();
-  let early = !unloaded and was_kept = Option.is_some !kept in
+  let early = !unloads <> [] and was_kept = Option.is_some !kept in
   kept := None;
   collect ();
   hip_call_hook := None;
   Printf.printf "Module.get_global: %s\n%!"
     (if not was_kept then "FAIL, the pointer's own finalizer did not run"
      else if early then "FAIL, the module was unloaded under its pointer"
-     else if not !unloaded then "FAIL, the module was not unloaded"
+     else if !unloads <> [ true ] then "FAIL, no single successful unload after the drop"
      else "PASS")
 
 let () =
