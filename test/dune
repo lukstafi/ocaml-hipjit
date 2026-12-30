@@ -174,3 +174,14 @@
   (pipe-stdout
    (run %{test})
    (run ./filter_output.exe))))
+
+(test
+ (name test_primary_ctx_reset)
+ (modules test_primary_ctx_reset)
+ (enabled_if
+  (<> %{env:HIPJIT_NO_GPU=false} true))
+ (libraries hip hiprtc sexplib0)
+ (action
+  (pipe-stdout
+   (run %{test})
+   (run ./filter_output.exe))))
