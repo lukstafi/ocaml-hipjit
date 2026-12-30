@@ -633,11 +633,17 @@ module Stream : sig
 
   val is_ready : t -> bool
   (** Returns [false] when the stream has pending operations, [true] otherwise (releasing kernel
-      argument lifetimes in the latter case). *)
+      argument lifetimes in the latter case).
+
+      During a graph capture, HIP can refuse this and invalidate the capture, also that of another
+      stream: see {!Graph.begin_capture}. *)
 
   val synchronize : t -> unit
   (** Blocks until the stream's tasks complete; releases kernel-argument lifetimes and the
-      stream's {!Delimited_event}s. *)
+      stream's {!Delimited_event}s.
+
+      During a graph capture, HIP can refuse this and invalidate the capture, also that of another
+      stream: see {!Graph.begin_capture}. *)
 
   val mem_alloc : t -> size_in_bytes:int -> Deviceptr.t
   (** Stream-ordered allocation ([hipMallocAsync]); requires
@@ -795,7 +801,8 @@ module Stream : sig
   val total_unreleased_unfinished_delimited_events : t -> int * int * int
   (** Debugging helper: (total, unreleased, unreleased-and-unfinished) delimited events owned by
       the stream. An event is unfinished while {!Delimited_event.query} returns [false], that is,
-      while work it captured is still pending. *)
+      while work it captured is still pending. This queries the unreleased events, which can
+      invalidate a graph capture: see {!Graph.begin_capture}. *)
 
   val get_total_live_streams : unit -> int
   (** Debugging helper: the number of streams created and not yet destroyed. *)
@@ -812,12 +819,19 @@ module Event : sig
       [destroy]: it would double-destroy with the GC finalizer; see also {!Delimited_event}). *)
 
   val query : t -> bool
+  (** Whether all work captured in the event has completed.
+
+      During a graph capture, HIP can refuse this and invalidate the capture, also one that the
+      event is no part of: see {!Graph.begin_capture}. *)
 
   val record : t -> Stream.t -> unit
   (** Captures in the event the contents of the stream at the time of the call. *)
 
   val synchronize : t -> unit
-  (** Blocks until the completion of all work captured in the event. *)
+  (** Blocks until the completion of all work captured in the event.
+
+      During a graph capture, HIP can refuse this and invalidate the capture, also one that the
+      event is no part of: see {!Graph.begin_capture}. *)
 
   val wait : Stream.t -> t -> unit
   (** Makes all future work submitted to the stream wait for the event. *)
@@ -853,10 +867,13 @@ module Delimited_event : sig
       stream without raising, {!Use_after_free} is raised. *)
 
   val query : t -> bool
-  (** Returns [true] if the event is released (i.e. already synchronized). *)
+  (** Like {!Event.query}, also during a graph capture. Returns [true] if the event is released
+      (i.e. already synchronized). *)
 
   val synchronize : t -> unit
-  (** Blocks until the event completes, then destroys (releases) it. No-op if already released. *)
+  (** Blocks until the event completes, then destroys (releases) it. No-op if already released.
+      During a graph capture, HIP can refuse this and invalidate the capture, as for
+      {!Event.synchronize}; the event is then not released. *)
 
   val wait : Stream.t -> t -> unit
   (** Makes all future work submitted to the stream wait for the event; no-op if the event is
@@ -907,6 +924,24 @@ module Graph : sig
 
       A capture is ended by {!end_capture}, also when that raises for an invalidated or unjoined
       capture, or by {!Stream.destroy} of the capturing stream.
+
+      A call that only asks about work, or waits for it, can invalidate a capture. These are
+      {!Stream.is_ready}, {!Stream.synchronize}, {!Event.query}, {!Event.synchronize}, and for an
+      unreleased event {!Delimited_event.query}, {!Delimited_event.synchronize} and
+      {!Stream.total_unreleased_unfinished_delimited_events}. For an event, what counts is the
+      stream that it was last recorded on, even if that was before the capture. In ROCm 7.1:
+      - On the capturing stream, the call raises [Hip_error] and invalidates the capture, in any
+        mode and on any thread. {!end_capture} then raises too.
+      - On another stream that takes part in the capture, because it waited for one of its events,
+        the call raises [Hip_error] in any mode and on any thread. The capture stays valid, but HIP
+        refuses further work on that stream until the capture ends.
+      - On a stream that is not capturing, the call raises [Hip_error] and invalidates the capture
+        if that is a [GLOBAL] one, begun on any thread, or a [THREAD_LOCAL] one begun on the calling
+        thread. Other captures do not matter to the call, nor it to them.
+      - On {!Stream.no_stream}, the call works as usual, and the capture stays valid.
+
+      Once {!end_capture} has ended the capture, the same call works again, unless another open
+      capture has the same effect on it. What {!end_capture} leaves to the caller holds here too.
 
       Waiting for the end of a capture covers none of the following:
       - Captures started by other code, not through this function.

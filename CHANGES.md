@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+### Changed
+
+- The documentation says that `Stream.is_ready`, `Stream.synchronize`, and the `query` and
+  `synchronize` of `Event` and `Delimited_event` can invalidate an open graph capture, also one that
+  the stream or the event is no part of. `Graph.begin_capture` says when. The behavior is HIP's and
+  has not changed (#54).
+
 ### Fixed
 
 - `Stream.destroy` destroys the stream also when a finalizer of the program raises during it. The

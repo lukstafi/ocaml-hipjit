@@ -1,0 +1,78 @@
+the capturing stream, events recorded during the capture
+  Stream.is_ready
+    any mode and thread: call hipErrorStreamCaptureUnsupported, capture hipErrorStreamCaptureInvalidated
+  Stream.synchronize
+    any mode and thread: call hipErrorStreamCaptureUnsupported, capture hipErrorStreamCaptureInvalidated
+  Event.query
+    any mode and thread: call hipErrorCapturedEvent, capture hipErrorStreamCaptureInvalidated
+  Event.synchronize
+    any mode and thread: call hipErrorCapturedEvent, capture hipErrorStreamCaptureInvalidated
+  Delimited_event.query
+    any mode and thread: call hipErrorCapturedEvent, capture hipErrorStreamCaptureInvalidated
+  Delimited_event.synchronize
+    any mode and thread: call hipErrorCapturedEvent, capture hipErrorStreamCaptureInvalidated
+  Stream.total_unreleased_unfinished_delimited_events
+    any mode and thread: call hipErrorCapturedEvent, capture hipErrorStreamCaptureInvalidated
+the capturing stream, events recorded before the capture
+  Event.query
+    any mode and thread: call hipErrorCapturedEvent, capture hipErrorStreamCaptureInvalidated
+  Event.synchronize
+    any mode and thread: call hipErrorCapturedEvent, capture hipErrorStreamCaptureInvalidated
+  Delimited_event.query
+    any mode and thread: call hipErrorCapturedEvent, capture hipErrorStreamCaptureInvalidated
+  Delimited_event.synchronize
+    any mode and thread: call hipErrorCapturedEvent, capture hipErrorStreamCaptureInvalidated
+  Stream.total_unreleased_unfinished_delimited_events
+    any mode and thread: call hipErrorCapturedEvent, capture hipErrorStreamCaptureInvalidated
+a stream that joined the capture
+  Stream.is_ready
+    any mode and thread: call hipErrorStreamCaptureUnsupported, then work hipErrorStreamCaptureInvalidated, capture accepted
+  Stream.synchronize
+    any mode and thread: call hipErrorStreamCaptureUnsupported, then work hipErrorStreamCaptureInvalidated, capture accepted
+  Event.query
+    any mode and thread: call hipErrorCapturedEvent, then work hipErrorStreamCaptureInvalidated, capture accepted
+  Event.synchronize
+    any mode and thread: call hipErrorCapturedEvent, then work hipErrorStreamCaptureInvalidated, capture accepted
+  Delimited_event.query
+    any mode and thread: call hipErrorCapturedEvent, then work hipErrorStreamCaptureInvalidated, capture accepted
+  Delimited_event.synchronize
+    any mode and thread: call hipErrorCapturedEvent, then work hipErrorStreamCaptureInvalidated, capture accepted
+  Stream.total_unreleased_unfinished_delimited_events
+    any mode and thread: call hipErrorCapturedEvent, then work hipErrorStreamCaptureInvalidated, capture accepted
+another stream
+  Stream.is_ready
+    THREAD_LOCAL on another thread, RELAXED, RELAXED on another thread: call accepted, capture accepted
+    GLOBAL, GLOBAL on another thread, THREAD_LOCAL: call hipErrorStreamCaptureUnsupported, capture hipErrorStreamCaptureInvalidated
+  Stream.synchronize
+    THREAD_LOCAL on another thread, RELAXED, RELAXED on another thread: call accepted, capture accepted
+    GLOBAL, GLOBAL on another thread, THREAD_LOCAL: call hipErrorStreamCaptureUnsupported, capture hipErrorStreamCaptureInvalidated
+  Event.query
+    THREAD_LOCAL on another thread, RELAXED, RELAXED on another thread: call accepted, capture accepted
+    GLOBAL, GLOBAL on another thread, THREAD_LOCAL: call hipErrorStreamCaptureUnsupported, capture hipErrorStreamCaptureInvalidated
+  Event.synchronize
+    THREAD_LOCAL on another thread, RELAXED, RELAXED on another thread: call accepted, capture accepted
+    GLOBAL, GLOBAL on another thread, THREAD_LOCAL: call hipErrorStreamCaptureUnsupported, capture hipErrorStreamCaptureInvalidated
+  Delimited_event.query
+    THREAD_LOCAL on another thread, RELAXED, RELAXED on another thread: call accepted, capture accepted
+    GLOBAL, GLOBAL on another thread, THREAD_LOCAL: call hipErrorStreamCaptureUnsupported, capture hipErrorStreamCaptureInvalidated
+  Delimited_event.synchronize
+    THREAD_LOCAL on another thread, RELAXED, RELAXED on another thread: call accepted, capture accepted
+    GLOBAL, GLOBAL on another thread, THREAD_LOCAL: call hipErrorStreamCaptureUnsupported, capture hipErrorStreamCaptureInvalidated
+  Stream.total_unreleased_unfinished_delimited_events
+    THREAD_LOCAL on another thread, RELAXED, RELAXED on another thread: call accepted, capture accepted
+    GLOBAL, GLOBAL on another thread, THREAD_LOCAL: call hipErrorStreamCaptureUnsupported, capture hipErrorStreamCaptureInvalidated
+the default stream
+  Stream.is_ready
+    any mode and thread: call accepted, capture accepted
+  Stream.synchronize
+    any mode and thread: call accepted, capture accepted
+  Event.query
+    any mode and thread: call accepted, capture accepted
+  Event.synchronize
+    any mode and thread: call accepted, capture accepted
+  Delimited_event.query
+    any mode and thread: call accepted, capture accepted
+  Delimited_event.synchronize
+    any mode and thread: call accepted, capture accepted
+  Stream.total_unreleased_unfinished_delimited_events
+    any mode and thread: call accepted, capture accepted

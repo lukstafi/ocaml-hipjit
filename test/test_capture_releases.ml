@@ -125,11 +125,6 @@ let overlapping ?(own = []) label kind ~nested scenario =
 let begins stream =
   match Graph.begin_capture stream with () -> true | exception Hip_error _ -> false
 
-let on_another_thread f =
-  let result = ref (Ok ()) in
-  Thread.join (Thread.create (fun () -> try f () with exn -> result := Error exn) ());
-  Result.iter_error raise !result
-
 (* The streams are kept, so that only [begin_and_drop] adds a stream's clean-up. *)
 let streams = ref []
 
@@ -195,7 +190,7 @@ let () =
             end_capture stream)
       in
       capture "module and memory" both;
-      capture "collected on another thread" ~on_thread:on_another_thread both;
+      capture "collected on another thread" ~on_thread:Test_support.on_another_thread both;
       capture "idle stream" [ idle_stream ];
       let stream = new_stream () in
       capture "pool memory of the capturing stream" ~stream (pool_memory stream);
@@ -224,7 +219,7 @@ let () =
   let stream = new_stream () in
   case "end refused on the wrong thread" both (fun () ->
       Graph.begin_capture stream;
-      on_another_thread (fun () ->
+      Test_support.on_another_thread (fun () ->
           refused "hipErrorStreamCaptureWrongThread" (fun () -> Graph.end_capture stream));
       collect_during_capture ();
       end_capture stream);
@@ -599,7 +594,7 @@ let () =
           Deviceptr.memcpy_D_to_H ~dst:(Bigarray.genarray_of_array1 read) ~src:target ();
           calls := released;
           require "accepted work was lost" (read.{0} = if written then 1 else 0)))
-    [ ("a finalizer", fun f -> f ()); ("another thread", on_another_thread) ];
+    [ ("a finalizer", fun f -> f ()); ("another thread", Test_support.on_another_thread) ];
   (* Neither thread waits for the other, so that either can be anywhere in its call. *)
   let forked = new_stream () in
   List.iter
