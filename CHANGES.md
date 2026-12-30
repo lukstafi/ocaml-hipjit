@@ -4,6 +4,12 @@
 
 ### Fixed
 
+- What the garbage collector finalizes during a graph capture is released when the last open capture
+  ends. HIP refused such a release, which leaked the resource and could make `Graph.end_capture` fail
+  with `HIP_ERROR_STREAM_CAPTURE_INVALIDATED`; memory allocated on `Stream.no_stream` crashed
+  ROCm 7.1. This covers captures begun by `Graph.begin_capture`, on any thread and in any mode.
+  Explicit releases are unchanged (#26).
+
 - The documentation of `Device.primary_ctx_reset` and `Device.primary_ctx_release` now says that they
   have no effect on the AMD platform. It said that the reset and the last release destroy what the
   primary context holds (#28).

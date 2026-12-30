@@ -14,6 +14,9 @@
     Do not call {!Device.primary_ctx_release} for a reference from {!Context.get_primary}.
     Its finalizer always attempts the release.
 
+    While a graph capture begun by {!Graph.begin_capture} is open, on any thread and in any mode,
+    finalizers release nothing: see {!Graph.begin_capture}.
+
     Differences from `cudajit` worth knowing:
     - Device pointers are [void*] on the AMD platform; {!Deviceptr.t} still supports byte-offset
       arithmetic.
@@ -791,12 +794,29 @@ module Graph : sig
 
   val begin_capture : ?mode:capture_mode -> Stream.t -> unit
   (** Starts capturing work submitted to the (non-default) stream instead of executing it. [mode]
-      defaults to [GLOBAL]. *)
+      defaults to [GLOBAL].
+
+      HIP refuses many releases during a capture, and some of them invalidate it. So what the
+      garbage collector finalizes while a capture is open, on any thread and in any mode, is
+      released when the last open capture ends, by the call that ends it: {!end_capture}, also when
+      it raises, or {!Stream.destroy} of the capturing stream. Collecting a capturing stream
+      destroys it at once, which ends its capture. If the process exits during a capture, what
+      waits is left to the exit, like every value that is still alive then.
+
+      This covers neither of the following:
+      - Captures started by other code, not through this function, and a finalizer's release that
+        another thread is already running when the capture begins.
+      - Explicit releases, such as {!Deviceptr.mem_free}, and the releases that {!hip_call_hook}
+        describes. They reach HIP during a capture too, and HIP can refuse them. *)
 
   val end_capture : Stream.t -> t
   (** Ends the capture begun by {!begin_capture} and returns the captured graph. Raises
       [Hip_error] if the capture was invalidated. The graph value is finalized using
       [hipGraphDestroy]; it can also be released eagerly with {!destroy}.
+
+      A capture that must end on the thread that began it goes on when another thread's call raises.
+      An invalidated capture ends, but ROCm 7.1 then refuses further work on its stream, including
+      the stream-ordered frees of the stream's own allocations.
 
       If {!hip_call_hook} raises after the driver ended the capture, the graph is destroyed and the
       stream is no longer capturing: it can be used, or captured again. *)
