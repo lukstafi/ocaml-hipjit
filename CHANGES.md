@@ -13,6 +13,10 @@
 - The finalizer of memory allocated on `Stream.no_stream` frees it on the default stream of the device
   that was current at the allocation. It used the device current at the collection (#26).
 
+- The documentation now says that `Stream.mem_free` and `Stream.mem_alloc` on `Stream.no_stream` must
+  not be called during a graph capture. HIP then crashes the process instead of returning an error,
+  with every ROCm version tried, from 6.4.0 to 7.2.4 (#12).
+
 - The documentation of `Device.primary_ctx_reset` and `Device.primary_ctx_release` now says that they
   have no effect on the AMD platform. It said that the reset and the last release destroy what the
   primary context holds (#28).

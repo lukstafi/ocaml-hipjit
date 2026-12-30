@@ -71,6 +71,9 @@ Bindings to AMD HIP (`amdhip64`) and hiprtc, deliberately mirroring
   run on another thread, so it must not depend on the current device (`Stream.on_device` for default
   stream memory) or context stack (context finalizers use `quietly`, which holds nothing, as does any
   clean-up that is not a finalizer's).
+- `hipFreeAsync` and `hipMallocAsync` on the NULL stream crash during any graph capture (NULL
+  dereference; ROCm 6.4.0 to 7.2.4, gfx1102). An explicit call is documented (`Stream.mem_free` in the
+  `.mli`), not guarded: the binding knows only the captures it started.
 - A constructor hands its driver call's status to `own_created`, which runs the hook and releases the
   new resource if the hook raises. Unlike in cudajit, no such release needs a context: ROCm 7.1 finds
   the device from the handle or pointer. The exception would be `hipFreeAsync` on the default stream,
