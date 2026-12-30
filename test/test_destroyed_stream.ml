@@ -89,20 +89,24 @@ let queue_no_work =
     "Stream.synchronize";
   ]
 
-(* In words. It skips some of the allocations, since HIP is slow to make the stream of each try. *)
-let step = 23
+(* The first call of a HIP function also looks it up, which allocates. Without this the later calls
+   would have fewer allocations, and the search for the last one would end too early. *)
+let warm_up operation =
+  let stream = Stream.create () in
+  operation stream;
+  Stream.destroy stream
 
 type outcome = Returned | Refused | Raised
 
-(* A finalizer destroys the stream, and then raises if [raising], at an allocation of the operation,
-   each time a later one. The operation raises before its HIP call, or HIP accepts it and destroys
+(* The stream is destroyed at each allocation of the operation in turn, as by a finalizer, which then
+   raises if [raising]. The operation raises before its HIP call, or HIP accepts it and destroys
    the stream only then. In between comes a synchronization for the work that the operation queued:
-   the finalizer's can have been too early. *)
+   the destruction's own can have been too early. *)
 let destroyed_during ~raising (name, operation) =
   let problem = ref None and met = ref false in
   let fail reason = if !problem = None then problem := Some reason in
   let queues = not (List.mem name queue_no_work) in
-  let rec from offset =
+  let rec from n =
     let stream = Stream.create () in
     let synchronized = ref 0 and destroyed = ref 0 and outlived = ref false in
     let ran = ref false in
@@ -122,7 +126,7 @@ let destroyed_during ~raising (name, operation) =
     let outcome = ref Returned in
     let more =
       with_hook hook (fun () ->
-          Test_support.with_nested_at offset ~nested (fun () ->
+          Test_support.at_allocation n nested (fun () ->
               match operation stream with
               | () -> ()
               | exception Use_after_free { arg = "stream"; _ } -> outcome := Refused
@@ -132,10 +136,11 @@ let destroyed_during ~raising (name, operation) =
     if !ran && !destroyed <> 1 then fail "the stream was not destroyed once";
     if !outlived && if queues then !synchronized = 2 else !outcome <> Refused then met := true;
     Stream.destroy stream;
-    if more && !problem = None then from (offset + step)
+    if more && !problem = None then from (n + 1)
   in
-  from 0;
-  if not !met then
+  warm_up operation;
+  from 1;
+  if Test_support.has_memprof && not !met then
     fail
       ("it was never overlapped between its check and the end of its HIP call"
       ^ if queues then ", and synchronized again" else "");
@@ -144,23 +149,26 @@ let destroyed_during ~raising (name, operation) =
   !problem = None
 
 (* A launch that HIP accepted retains its arguments also when a finalizer raises after that, at any
-   allocation. [value] is one of them. *)
+   allocation. [value] is one of the arguments. *)
 let launch_retains kernel =
   let base = Deviceptr.mem_alloc ~size_in_bytes and stream = Stream.create () in
   let host = Bigarray.(Array1.create int32 c_layout 1) in
   let met = ref false and lost = ref false in
-  let rec from offset =
+  let launch value stream =
+    Stream.launch_kernel kernel ~grid_dim_x:1 ~block_dim_x:1 ~shared_mem_bytes:0 stream
+      [ Stream.Tensor_at value ]
+  in
+  let rec from n =
     Deviceptr.memset_d32 base 0 ~length:1;
     let collected = ref false and raised = ref false in
     let[@inline never] launch () =
       let value = { Deviceptr.base; offset_bytes = 0 } in
       Gc.finalise_last (fun () -> collected := true) value;
-      Stream.launch_kernel kernel ~grid_dim_x:1 ~block_dim_x:1 ~shared_mem_bytes:0 stream
-        [ Stream.Tensor_at value ]
+      launch value stream
     in
     let more =
-      Test_support.with_nested_at offset
-        ~nested:(fun () -> raise Exit)
+      Test_support.at_allocation n
+        (fun () -> raise Exit)
         (fun () -> try launch () with Exit -> raised := true)
     in
     Gc.full_major ();
@@ -170,11 +178,12 @@ let launch_retains kernel =
     if host.{0} = 1l then (
       if early then lost := true;
       if !raised then met := true);
-    if more then from (offset + 2)
+    if more then from (n + 1)
   in
-  from 0;
+  warm_up (launch (Deviceptr.region_of base));
+  from 1;
   Stream.destroy stream;
-  let passed = !met && not !lost in
+  let passed = (!met || not Test_support.has_memprof) && not !lost in
   Printf.printf "Stream.launch_kernel retains its arguments when a finalizer raises: %s\n%!"
     (if passed then "PASS"
      else if !lost then "FAIL, they were collected before the synchronization"
