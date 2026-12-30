@@ -260,9 +260,10 @@ compile), then with the SDK directory moved away (must start; hiprtc raises `Lib
   ours: if it differs on a new ROCm, change the list at `Graph.begin_capture` in `hip.mli` with it. A
   new such call goes on its list.
 - `test/test_capture_threads` (GPU): what the thread that began a capture can do after the stream
-  was destroyed, by mode, thread and way (explicit or finalizer). Its golden is HIP's behavior too:
-  if it differs on a new ROCm, change `Graph.begin_capture` and `Stream.destroy` in `hip.mli` with
-  it. Each case makes one refused call on a thread that then ends: more calls there have crashed HIP.
+  was destroyed, by mode, thread and way (explicit, handed over to a running free, or finalizer).
+  Its golden is HIP's behavior too: if it differs on a new ROCm, change `Graph.begin_capture` and
+  `Stream.destroy` in `hip.mli` with it. Each case makes one refused call on a thread that
+  then ends: more calls there have crashed HIP.
 - `test/test_primary_ctx_reset` (GPU): values of every kind survive `Device.primary_ctx_reset` and
   the last `Device.primary_ctx_release`, and their clean-ups reach HIP and spare newer memory: by
   finalizers, except for the delimited event and the stream, which are released explicitly. If it

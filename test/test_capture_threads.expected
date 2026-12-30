@@ -14,6 +14,14 @@ GLOBAL, stream destroyed by Stream.destroy on another thread
   Event.synchronize: hipErrorStreamCaptureUnsupported, on another thread accepted
   Event.query: hipErrorStreamCaptureUnsupported, on another thread accepted
   Stream.synchronize of no_stream: accepted
+GLOBAL, stream destroyed by a free on another thread, after Stream.destroy
+  Deviceptr.mem_alloc: hipErrorStreamCaptureUnsupported, on another thread accepted
+  Deviceptr.mem_free: hipErrorStreamCaptureUnsupported, on another thread accepted
+  Stream.synchronize: hipErrorStreamCaptureUnsupported, on another thread accepted
+  Stream.is_ready: hipErrorStreamCaptureUnsupported, on another thread accepted
+  Event.synchronize: hipErrorStreamCaptureUnsupported, on another thread accepted
+  Event.query: hipErrorStreamCaptureUnsupported, on another thread accepted
+  Stream.synchronize of no_stream: accepted
 GLOBAL, stream destroyed by the finalizer on the capturing thread
   Deviceptr.mem_alloc: accepted
   Deviceptr.mem_free: accepted
@@ -46,6 +54,14 @@ THREAD_LOCAL, stream destroyed by Stream.destroy on another thread
   Event.synchronize: hipErrorStreamCaptureUnsupported, on another thread accepted
   Event.query: hipErrorStreamCaptureUnsupported, on another thread accepted
   Stream.synchronize of no_stream: accepted
+THREAD_LOCAL, stream destroyed by a free on another thread, after Stream.destroy
+  Deviceptr.mem_alloc: hipErrorStreamCaptureUnsupported, on another thread accepted
+  Deviceptr.mem_free: hipErrorStreamCaptureUnsupported, on another thread accepted
+  Stream.synchronize: hipErrorStreamCaptureUnsupported, on another thread accepted
+  Stream.is_ready: hipErrorStreamCaptureUnsupported, on another thread accepted
+  Event.synchronize: hipErrorStreamCaptureUnsupported, on another thread accepted
+  Event.query: hipErrorStreamCaptureUnsupported, on another thread accepted
+  Stream.synchronize of no_stream: accepted
 THREAD_LOCAL, stream destroyed by the finalizer on the capturing thread
   Deviceptr.mem_alloc: accepted
   Deviceptr.mem_free: accepted
@@ -71,6 +87,14 @@ RELAXED, stream destroyed by Stream.destroy on the capturing thread
   Event.query: accepted
   Stream.synchronize of no_stream: accepted
 RELAXED, stream destroyed by Stream.destroy on another thread
+  Deviceptr.mem_alloc: accepted
+  Deviceptr.mem_free: accepted
+  Stream.synchronize: accepted
+  Stream.is_ready: accepted
+  Event.synchronize: accepted
+  Event.query: accepted
+  Stream.synchronize of no_stream: accepted
+RELAXED, stream destroyed by a free on another thread, after Stream.destroy
   Deviceptr.mem_alloc: accepted
   Deviceptr.mem_free: accepted
   Stream.synchronize: accepted
