@@ -1,6 +1,7 @@
 (* An operation on the last use of a device pointer keeps it alive until its driver call has
    returned, also when a collection runs at any allocation inside the operation. Its finalizer
-   is what frees an allocation. A pointer to a global retains the module, which owns the memory. *)
+   is what frees an allocation. A pointer to a global retains the module, which owns the memory, and
+   so does a function of the module. *)
 open Hip
 
 let source =
@@ -10,10 +11,9 @@ extern "C" __global__ void touch(unsigned *x) { x[0] += data[0]; }|}
 let size_in_bytes = 32
 let half = size_in_bytes / 2
 
-(* A pointer to a module's global holds the module, so the module is not unloaded before the pointer
-   is dropped, and is unloaded after that. A finalizer makes the pointer reachable again first,
-   which must not end the hold. *)
-let test_global code =
+(* A module is not unloaded before the value from [make], its only user, is dropped, and is unloaded
+   after that. A finalizer makes the value reachable again first, which must not end the hold. *)
+let test_hold name make =
   (* Whether HIP accepted each unload, latest first. *)
   let unloads = ref [] in
   let hook ~message ~status =
@@ -25,8 +25,7 @@ let test_global code =
   in
   let kept = ref None in
   let[@inline never] get_and_drop () =
-    let ptr, _ = Module.get_global (Module.load_data code) ~name:"data" in
-    Gc.finalise (fun ptr -> kept := Some ptr) ptr
+    Gc.finalise (fun value -> kept := Some value) (make ())
   in
   hip_call_hook := Some hook;
   get_and_drop ();
@@ -36,9 +35,9 @@ let test_global code =
   kept := None;
   collect ();
   hip_call_hook := None;
-  Printf.printf "Module.get_global: %s\n%!"
-    (if not was_kept then "FAIL, the pointer's own finalizer did not run"
-     else if early then "FAIL, the module was unloaded under its pointer"
+  Printf.printf "%s: %s\n%!" name
+    (if not was_kept then "FAIL, the test's own finalizer did not run"
+     else if early then "FAIL, the module was unloaded while in use"
      else if !unloads <> [ true ] then "FAIL, no single successful unload after the drop"
      else "PASS")
 
@@ -52,7 +51,11 @@ let () =
       ~options:[ "--offload-arch=" ^ (Device.get_attributes device).gcn_arch_name ]
       ~with_debug:false
   in
-  test_global code;
+  test_hold "Module.get_global" (fun () ->
+      fst (Module.get_global (Module.load_data code) ~name:"data"));
+  test_hold "Module.get_function" (fun () ->
+      Module.get_function (Module.load_data code) ~name:"touch");
+  test_hold "Module.load_data" (fun () -> Module.load_data code);
   let module_ = Module.load_data code in
   let kernel = Module.get_function module_ ~name:"touch" in
   let stream = Stream.create () in

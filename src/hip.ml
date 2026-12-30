@@ -75,9 +75,9 @@ let retire_captures count =
    It does not queue the release: another finalizer can have made the value reachable again, and the
    program can then use it as before. That goes for a value left to a later collection. One that is
    released here can have been made reachable by a finalizer of the same collection, with or without
-   captures: [Gc.finalise] cannot tell, and hip.mli warns of it. And since the release runs in a
-   finalizer, no other finalizer of the domain can begin a capture in the middle of it: OCaml does
-   not nest them.
+   captures: [Gc.finalise] cannot tell, and hip.mli warns of it. (Not a module: see
+   [Module.load_data_ex].) And since the release runs in a finalizer, no other finalizer of the
+   domain can begin a capture in the middle of it: OCaml does not nest them.
 
    [cleanup] can run on another thread than the one that dropped [value], with another current
    device and context stack, so it must depend on neither. *)
@@ -985,8 +985,8 @@ end
 module Module = struct
   type t = hip_module
 
-  (* The function retains its module, so that the module's unload-on-GC finalizer cannot fire
-     while a kernel extracted from it is still reachable. *)
+  (* The function retains its module, which is unloaded only once nothing can reach it, so not while
+     a kernel extracted from it is still reachable: see [load_data_ex]. *)
   type func = { func : hip_function; owning_module : t }
 
   let sexp_of_t (module_ : t) = sexp_of_voidp @@ Ctypes.to_voidp module_
@@ -1072,8 +1072,11 @@ module Module = struct
     own_created "hip_module_load_data_ex" status
       ~release:(fun () -> unload !@hip_mod)
       (fun () ->
-        let result = !@hip_mod in
-        Gc.finalise (finalize unload) result;
+        let result = !@hip_mod and handle = !@hip_mod in
+        (* [Gc.finalise] would unload the module also when another finalizer of the same collection
+           makes it, or a function of it, reachable again. The closure is a GC root until it runs,
+           so it holds a copy of the handle and not [result]. During a capture the copy waits. *)
+        Gc.finalise_last (fun () -> finalize unload handle) result;
         result)
 
   let load_data code = load_data_ex code []

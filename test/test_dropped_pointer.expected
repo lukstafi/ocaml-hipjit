@@ -1,4 +1,6 @@
 Module.get_global: PASS
+Module.get_function: PASS
+Module.load_data: PASS
 Deviceptr.memset_d8: PASS
 Deviceptr.memset_d16: PASS
 Deviceptr.memset_d32: PASS

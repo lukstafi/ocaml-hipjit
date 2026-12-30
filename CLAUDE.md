@@ -69,9 +69,11 @@ Bindings to AMD HIP (`amdhip64`) and hiprtc, deliberately mirroring
   whichever mode. Never queue the releases for the end of the capture: another finalizer can make a
   waiting value reachable again, and a release outside a finalizer can be interrupted by one that
   begins a capture. (Not covered, with or without captures: the program's `Gc.finalise` function
-  that saves a value in the very collection that releases it. `hip.mli` warns of it.) Every way out
-  of a capture must reach `retire_captures` (`Graph.end_capture`, or `Stream.leave` once the driver
-  destroyed the stream), and only one may count a capture off. So nothing that allocates comes
+  that saves a value in the very collection that releases it. `hip.mli` warns of it. Modules are
+  covered: they are unloaded from `Gc.finalise_last`, whose closure must hold only a copy of the
+  handle.) Every way out of a capture must reach `retire_captures` (`Graph.end_capture`, or
+  `Stream.leave` once the driver destroyed the stream), and only one may count a capture off. So
+  nothing that allocates comes
   between HIP's answer to a begin or an end and its counting, or a finalizer could raise, end the
   capture or destroy the stream there: both are C stubs, and `Hip_ffi.C` runs `count_capture` and
   `uncount_capture` next to them. A capturing stream's own finalizer never waits, since only it can
@@ -227,7 +229,8 @@ compile), then with the SDK directory moved away (must start; hiprtc raises `Lib
   collection at every allocation, keeps the bigarray until the HIP call has returned. OCaml 5.0 to
   5.2 lack `Gc.Memprof`: there it only runs the copies.
 - `test/test_dropped_pointer` (GPU): the same for the device pointer of each operation that takes
-  one (a new such operation goes on its list), and a global's pointer retains its module. Its
+  one (a new such operation goes on its list), and a module stays loaded while it, its function or
+  its global's pointer is reachable, also when a finalizer made that value reachable again. Its
   pointers are to a global of a module that the test keeps, so a failing case touches no freed
   memory. `test/support` holds what the tests share.
 - `test/std_streams` (GPU: the `fclose` needs `hipInit`): installs a `fopencookie` C stderr,

@@ -4,6 +4,10 @@
 
 ### Fixed
 
+- A module stays loaded as long as it, or one of its functions, can be reached. If another finalizer
+  stored a `Module.t` or a `Module.func`, the module was unloaded all the same, and HIP then used a
+  function that was gone (#52).
+
 - What a finalizer cannot release during a graph capture is left to a later garbage collection, when
   no capture is open. The end of the last capture used to release it at once, also when another
   finalizer had made it reachable again, so memory could be freed while the program or the captured
