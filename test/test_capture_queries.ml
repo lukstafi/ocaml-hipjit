@@ -35,8 +35,8 @@ let on_event =
       fun target -> ignore (Stream.total_unreleased_unfinished_delimited_events target.stream) );
   ]
 
-(* These wait for the current device, and ignore the target. *)
-let on_device = [ ("Context.synchronize", fun _ -> Context.synchronize ()) ]
+(* These wait for the current device, so their target is [()]. *)
+let on_device = [ ("Context.synchronize", Context.synchronize) ]
 
 let outcome = Test_support.outcome
 
@@ -141,7 +141,7 @@ let () =
   in
   report "another stream" (elsewhere (fun () -> Stream.create ())) (on_stream @ on_event);
   report "the default stream" (elsewhere (fun () -> Stream.no_stream)) (on_stream @ on_event);
-  report "the current device" (elsewhere (fun () -> Stream.no_stream)) on_device;
+  report "the current device" (fun ~capture _ -> capture ()) on_device;
   print_endline "the current device, a capture in each mode at once";
-  report_simultaneous ("Context.synchronize", Context.synchronize);
+  List.iter report_simultaneous on_device;
   ignore (Sys.opaque_identity ctx)
