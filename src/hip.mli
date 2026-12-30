@@ -816,12 +816,13 @@ end
 module Graph : sig
   type t
   (** A captured graph template ([hipGraph_t]), not yet executable. The graph value retains the
-      OCaml-side resources of the operations captured into it (kernels — and through them their
+      OCaml-side resources of the kernel launches captured into it (kernels — and through them their
       modules — kernel parameters, device pointers), so a {!Stream.synchronize} of the capture
-      stream cannot free resources a replay still needs. *)
+      stream cannot free what a replayed launch still needs. It retains nothing for captured copies:
+      the caller must keep their memory alive (see {!Stream.memcpy_H_to_D}). *)
 
   type exec
-  (** An instantiated, executable graph ([hipGraphExec_t]); retains the captured operations'
+  (** An instantiated, executable graph ([hipGraphExec_t]); retains the captured launches'
       resources like {!t}. *)
 
   val sexp_of_t : t -> Sexplib0.Sexp.t
