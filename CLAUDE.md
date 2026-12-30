@@ -63,22 +63,23 @@ Bindings to AMD HIP (`amdhip64`) and hiprtc, deliberately mirroring
   `hipFreeAsync` dereferences a destroyed stream. An unreleased `Delimited_event` does hold its
   stream, whose finalizer destroys the event; that plain cycle is collected, as no finalizer closure
   is part of it.
-- A finalizer's release goes through `finalize`. While `open_captures` is not zero, it attaches itself
-  to the value again with `Gc.finalise` and leaves it to a later collection: HIP refuses most releases
-  during a graph capture, and ROCm 7.1 refuses `hipFreeAsync` whichever thread captures in whichever
-  mode. Never queue the releases for the end of the capture: another finalizer can make a waiting
-  value reachable again, and a release outside a finalizer can be interrupted by one that begins a
-  capture. (Not covered, with or without captures: the program's `Gc.finalise` function that saves a
-  value in the very collection that releases it. `hip.mli` warns of it.) Every way out of a capture must reach `retire_captures` (`Graph.end_capture`, or
-  `Stream.leave` once the driver destroyed the stream), and only one may count a capture off. So
-  nothing that allocates comes between HIP's answer to a begin or an end and its counting, or a
-  finalizer could raise, end the capture or destroy the stream there: both are C stubs, and
-  `Hip_ffi.C` runs `count_capture` and `uncount_capture` next to them. A capturing stream's own
-  finalizer never waits, since only it can still end that capture; `exempt` asks for that at each
-  finalization, as a waiting stream can be captured on. A release can run on another thread
-  than the one that dropped the value, so it must not depend on the current device (default stream
-  memory uses `Stream.free_on_default_stream`) or context stack (context finalizers use `quietly`,
-  which never waits, as does any clean-up that is not a finalizer's).
+- A finalizer's release goes through `finalize`. While `open_captures` is not zero, it attaches
+  itself to the value again with `Gc.finalise` and leaves it to a later collection: HIP refuses most
+  releases during a graph capture, and ROCm 7.1 refuses `hipFreeAsync` whichever thread captures in
+  whichever mode. Never queue the releases for the end of the capture: another finalizer can make a
+  waiting value reachable again, and a release outside a finalizer can be interrupted by one that
+  begins a capture. (Not covered, with or without captures: the program's `Gc.finalise` function
+  that saves a value in the very collection that releases it. `hip.mli` warns of it.) Every way out
+  of a capture must reach `retire_captures` (`Graph.end_capture`, or `Stream.leave` once the driver
+  destroyed the stream), and only one may count a capture off. So nothing that allocates comes
+  between HIP's answer to a begin or an end and its counting, or a finalizer could raise, end the
+  capture or destroy the stream there: both are C stubs, and `Hip_ffi.C` runs `count_capture` and
+  `uncount_capture` next to them. A capturing stream's own finalizer never waits, since only it can
+  still end that capture; `exempt` asks for that at each finalization, as a waiting stream can be
+  captured on. A release can run on another thread than the one that dropped the value, so it must
+  not depend on the current device (default stream memory uses `Stream.free_on_default_stream`) or
+  context stack (context finalizers use `quietly`, which never waits, as does any clean-up that is
+  not a finalizer's).
 - After `hipStreamEndCapture` returns `hipErrorStreamCaptureInvalidated`, ROCm 7.1 keeps the stream
   marked as invalidated, and streams that joined the capture as capturing: all work and frees on them
   are refused. An empty capture clears the marks, before a release that waited can run. The C stub
