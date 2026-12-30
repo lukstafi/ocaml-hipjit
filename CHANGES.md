@@ -15,6 +15,10 @@
 
 ### Fixed
 
+- `Stream.total_unreleased_unfinished_delimited_events` counts an event that `hip_call_hook` releases
+  during its query as unreleased, and as unfinished if its work was pending. Such a pending event
+  counted as unfinished but not as unreleased (#66).
+
 - `Stream.destroy` destroys the stream also when a finalizer of the program raises during it. The
   exception could keep HIP from ever destroying the stream: if it was capturing, its capture stayed
   open, and HIP then refused allocations and frees. Or it could leave that capture counted as open,

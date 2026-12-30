@@ -239,7 +239,8 @@ compile), then with the SDK directory moved away (must start; hiprtc raises `Lib
   must be reported as `check "<name>" HIP_SUCCESS` (only `error_name`/`error_string` are exempt: the
   hook can call them).
 - `test/test_unfinished_events` (GPU): the event counts of a stream while a kernel runs and after it
-  ends. More events are pending than finished, so that counting the finished ones shows.
+  ends. More events are pending than finished, so that counting the finished ones shows. Also when a
+  hook of the count's query releases the event.
 - `test/test_constructor_rollback` (GPU): the release calls HIP receives, in order, when the hook
   raises after each constructor's driver call. A new constructor goes on its list.
 - `test/test_capture_releases` (GPU): the clean-up calls HIP receives for values collected during a
