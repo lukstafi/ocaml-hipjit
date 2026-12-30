@@ -599,6 +599,9 @@ module Stream : sig
 
       On {!no_stream} the finalizer frees with the device current that was current at the allocation,
       whose default stream orders the free, and then makes the previous device current again.
+      During a graph capture, HIP crashes in that free and in an allocation on {!no_stream}: see
+      {!mem_free}. The finalizer waits for the captures that {!Graph.begin_capture} describes, but
+      not for one started by other code.
 
       The allocation does not keep the stream alive. A stream dropped after a launch is finalized
       (see {!create}), which releases the launch's arguments to be collected in turn. Once the
@@ -622,7 +625,15 @@ module Stream : sig
       who knows that the device is done with the memory can call {!Deviceptr.mem_free}. When
       {!destroy} has returned but an earlier free delays the driver destruction, the free is still
       stream-ordered, whether or not the synchronization succeeded. It is safe to destroy the
-      stream on another domain during this call. *)
+      stream on another domain during this call.
+
+      Do not free on {!no_stream} while any stream is capturing a graph, in any mode and on any
+      thread: the process ends with a segmentation fault inside HIP, not with an exception. End the
+      capture first. {!mem_alloc} on {!no_stream} crashes in the same way. On another stream that is
+      not capturing, HIP refuses the free with an error, and it can be retried after the capture.
+      The binding does not check for this, since it cannot see a capture started by other code. The
+      crash was seen on a gfx1102 device with every ROCm version tried: 6.4.0, 7.0.0, 7.1.0, 7.1.1,
+      7.2.0 and 7.2.4. *)
 
   val memcpy_H_to_D :
     ?host_offset:int ->
@@ -816,7 +827,9 @@ module Graph : sig
       - Captures started by other code, not through this function, and a finalizer's release that
         another thread is already running when the capture begins.
       - Explicit releases, such as {!Deviceptr.mem_free}, and the releases that {!hip_call_hook}
-        describes. They reach HIP during a capture too, and HIP can refuse them. *)
+        describes. They reach HIP during a capture too, and HIP can refuse them. In
+        {!Stream.mem_free} on {!Stream.no_stream} it crashes instead, and so it does in
+        {!Stream.mem_alloc} there: do neither during a capture. *)
 
   val end_capture : Stream.t -> t
   (** Ends the capture begun by {!begin_capture} and returns the captured graph. Raises
