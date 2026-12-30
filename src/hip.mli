@@ -99,7 +99,9 @@ val hip_call_hook : (message:string -> status:result -> unit) option ref
     change is for.
 
     The calls behind a free on {!Stream.no_stream} (see {!Stream.mem_free}) are reported only after
-    the last of them, when the previous device is current again. *)
+    the last of them, when the previous device is current again. An operation during which its stream
+    was destroyed is reported after the calls that complete the destruction (see
+    {!Stream.destroy}). *)
 
 val init : ?flags:int -> unit -> unit
 (** Must be called before any other function. [flags] must be [0]. See
@@ -603,6 +605,13 @@ module Stream : sig
       If {!mem_free} or the finalizer of one of the stream's allocations is freeing at the same
       time, the driver destruction happens when that free is done, and {!mem_free} raises its error.
 
+      Any other operation on the stream also completes first if this is called during it, as a
+      finalizer of the program can do at an allocation inside the operation. The operation then
+      waits for the work that it queued before the driver destroys the stream. It does not raise the
+      errors of these steps, which only {!hip_call_hook} hears of. This does not
+      protect the stream's own delimited events, which are destroyed at once: see
+      {!Delimited_event}.
+
       Once destruction starts, every function that would pass the stream to HIP raises
       {!Use_after_free} instead, also when called from a hook during the destruction. Only
       {!mem_free} still works. This is no protection from another domain: except for {!mem_free},
@@ -812,7 +821,17 @@ end
 (** Events optimized for once-per-event synchronization, that are automatically destroyed after
     the first (successful) synchronization. Delimited events are owned by the stream they are
     recorded on: the stream also releases them on {!Stream.synchronize}. An event keeps its stream
-    alive until it is released. *)
+    alive until it is released.
+
+    A release destroys the event at once, also during another call on it. So the caller must ensure
+    that no {!Delimited_event.query}, {!Delimited_event.wait}, {!Delimited_event.synchronize} or
+    {!Stream.total_unreleased_unfinished_delimited_events} is using the event when it is released.
+    {!Delimited_event.synchronize} releases it, and so do {!Stream.synchronize} and
+    {!Stream.destroy} of its stream, and {!Context.synchronize} for {!Stream.no_stream}. This
+    includes releases by a finalizer of the program, which can run at any allocation inside those
+    calls. HIP would otherwise use a destroyed event, or destroy it twice, and can crash. The same
+    can happen if a finalizer of the program raises during a release: the event can then be
+    destroyed without being marked as released, and must not be used again. *)
 module Delimited_event : sig
   type t
 

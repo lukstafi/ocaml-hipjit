@@ -1,20 +1,46 @@
 open Hip
 
-(* Collects at every allocation of [f], also between reading a value's address and the driver call
-   that uses it. OCaml 5.0 to 5.2 lack Memprof: there this only runs [f]. *)
-let collecting_at_allocations f =
+let has_memprof =
   match Scanf.sscanf Sys.ocaml_version "%d.%d" (fun major minor -> (major, minor)) with
-  | 5, (0 | 1 | 2) -> f ()
-  | _ ->
-      let on_alloc _ =
-        Gc.full_major ();
-        None
-      in
-      let tracker =
-        { Gc.Memprof.null_tracker with alloc_minor = on_alloc; alloc_major = on_alloc }
-      in
-      ignore (Gc.Memprof.start ~sampling_rate:1. ~callstack_size:0 tracker);
-      Fun.protect ~finally:Gc.Memprof.stop f
+  | 5, (0 | 1 | 2) -> false
+  | _ -> true
+
+(* Runs [action] at every allocation of [f]. Without Memprof this only runs [f]. *)
+let at_allocations action f =
+  if not has_memprof then f ()
+  else
+    let on_alloc _ =
+      action ();
+      None
+    in
+    let tracker =
+      { Gc.Memprof.null_tracker with alloc_minor = on_alloc; alloc_major = on_alloc }
+    in
+    ignore (Gc.Memprof.start ~sampling_rate:1. ~callstack_size:0 tracker);
+    Fun.protect ~finally:Gc.Memprof.stop f
+
+(* Collects at every allocation of [f], also between reading a value's address and the driver call
+   that uses it. *)
+let collecting_at_allocations f = at_allocations Gc.full_major f
+
+(* Runs [action] at each allocation of [f], with its number from 1, where a finalizer could run and
+   do the same, also raise. [f] must not raise. Returns the number of allocations. *)
+let counting_allocations action f =
+  let inside = ref false and count = ref 0 in
+  let step () =
+    if !inside then (
+      incr count;
+      action !count)
+  in
+  at_allocations step (fun () ->
+      inside := true;
+      f ();
+      inside := false);
+  !count
+
+(* Runs [action] at the [n]th allocation of [f] only, and returns whether [f] has so many. *)
+let at_allocation n action f =
+  counting_allocations (fun count -> if count = n then action ()) f >= n
 
 (* Runs [run] on the last use of the value from [make], and checks that the driver call [operation]
    returns before the value is found unreachable. Afterwards it synchronizes [stream], where [run]
@@ -47,7 +73,8 @@ let last_use ~stream ~make name operation run =
 (* Runs [call] with [nested] in a finalizer that a minor collection starts during it, once [offset]
    more words are allocated. Whether to try further offsets: not if the call allocated too little for
    a collection. One that came before the call, for the major heap's sake, says nothing about that:
-   [nested] did not run then, but it can at another offset. *)
+   [nested] did not run then, but it can at another offset. No offset reaches the last allocations of
+   a call if something in it makes the collection come early: see [at_allocation]. *)
 let with_nested_at offset ~nested call =
   let inside = ref false and collected = ref false in
   let[@inline never] arm () =

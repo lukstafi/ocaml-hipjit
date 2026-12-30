@@ -4,6 +4,14 @@
 
 ### Fixed
 
+- HIP no longer receives the handle of a stream that a finalizer destroyed during the operation. An
+  operation checked its stream first and allocated the arguments of the HIP call after that, where
+  a finalizer of the program could call `Stream.destroy`. HIP then used a destroyed handle: it
+  refused the call, crashed, or began a capture that nobody could end. The stream is now destroyed
+  after the operation, which waits for the work it queued. The arguments of a launch are now retained
+  also when `hip_call_hook` raises after it. This does not cover a `Delimited_event` that is released
+  during a call on it: `hip.mli` now asks the caller to prevent that (#56).
+
 - A module stays loaded as long as it, or one of its functions, can be reached. If another finalizer
   stored a `Module.t` or a `Module.func`, the module was unloaded all the same, and HIP then used a
   function that was gone (#52).

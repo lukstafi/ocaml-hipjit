@@ -268,7 +268,7 @@ let () =
       else (
         values := [];
         collect ()));
-  (* A finalizer destroys the stream, ends its capture or raises, at any point of a begin or an end
+  (* A finalizer destroys the stream at any point of a begin or an end, or ends its capture or raises
      after HIP's answer. The capture is counted off once all the same: it and the next one hold the
      release until they end. *)
   let ends stream =
@@ -279,12 +279,12 @@ let () =
     | exception (Hip_error _ | Use_after_free _) -> false
   in
   let is_capturing stream = not (begins stream && ends stream) in
-  (* Not before HIP's answer: the overlapped call would pass the destroyed handle to HIP. *)
-  let destroy_if ~capturing stream =
-    is_capturing stream = capturing
-    && (
-      (try Stream.destroy stream with Hip_error _ -> ());
-      true)
+  (* Destroys the stream at every point of the overlapped call, and tells whether this one is after
+     HIP's answer. The stream is [capturing] from there on, or no longer. *)
+  let destroy_and_tell ~capturing stream =
+    let answered = is_capturing stream = capturing in
+    (try Stream.destroy stream with Hip_error _ -> ());
+    answered
   in
   let raise_if met = if met then raise Exit else false in
   let holds_until_its_end stream =
@@ -306,7 +306,9 @@ let () =
         ~nested:(fun () -> nested !stream)
         (fun ~overlap () ->
           stream := new_stream ();
-          let overlap call = ignore (overlap (fun () -> try call !stream with Exit -> ())) in
+          let overlap call =
+            ignore (overlap (fun () -> try call !stream with Exit | Use_after_free _ -> ()))
+          in
           scenario ~overlap !stream;
           collect ();
           (* HIP gets slower with every stream that is left. *)
@@ -315,19 +317,19 @@ let () =
           calls := released))
     [
       ( "end overlapped by the stream's destruction",
-        destroy_if ~capturing:false,
+        destroy_and_tell ~capturing:false,
         fun ~overlap stream ->
           begin_ stream;
           overlap end_;
           next_holds other );
       ( "begin overlapped by the stream's destruction",
-        destroy_if ~capturing:true,
+        destroy_and_tell ~capturing:true,
         fun ~overlap stream ->
           overlap begin_;
           end_ stream;
           next_holds other );
       ( "begin overlapped by an end and the stream's destruction",
-        (fun stream -> ends stream && destroy_if ~capturing:false stream),
+        (fun stream -> ends stream && destroy_and_tell ~capturing:false stream),
         fun ~overlap stream ->
           overlap begin_;
           end_ stream;
