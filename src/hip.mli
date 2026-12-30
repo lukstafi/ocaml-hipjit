@@ -82,7 +82,12 @@ val hip_call_hook : (message:string -> status:result -> unit) option ref
     keeps its effect when the hook raises.
 
     The hook can also change the current device. These releases neither depend on it nor change
-    it. *)
+    it. But a hook that runs inside a finalizer must leave the current device as it found it: a
+    finalizer can run at any allocation, also between a change of the device and the call that the
+    change is for.
+
+    The queries and switches of the current device that memory on {!Stream.no_stream} needs (see
+    {!Stream.mem_alloc}) are reported only after that memory is allocated or freed. *)
 
 val init : ?flags:int -> unit -> unit
 (** Must be called before any other function. [flags] must be [0]. See

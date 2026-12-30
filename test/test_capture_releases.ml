@@ -8,7 +8,8 @@ let calls = ref []
 let watched =
   [
     "hip_module_unload"; "hip_free"; "hip_free_async"; "hip_stream_synchronize";
-    "hip_stream_destroy"; "hip_ctx_destroy"; "hip_device_primary_ctx_release"; "hip_set_device";
+    "hip_stream_destroy"; "hip_ctx_destroy"; "hip_device_primary_ctx_release"; "hip_get_device";
+    "hip_set_device";
   ]
 
 let record_call ~message ~status =
@@ -185,9 +186,10 @@ let () =
               keep (Stream.mem_alloc of_stream ~size_in_bytes);
               Stream.synchronize of_stream);
           releases =
-            (* The hook hears of the switches to the allocation's device and back after the free. *)
+            (* The hook hears after the free of the query, and of the switches to the allocation's
+               device and back. *)
             (if of_stream == Stream.no_stream then
-             [ "hip_free_async"; "hip_set_device"; "hip_set_device" ]
+             [ "hip_free_async"; "hip_get_device"; "hip_set_device"; "hip_set_device" ]
             else [ "hip_free_async" ]);
         };
       ]

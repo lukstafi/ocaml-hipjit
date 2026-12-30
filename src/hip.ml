@@ -852,15 +852,22 @@ module Deviceptr = struct
       check_free handle "hip_free" @@ Hip.hip_free @@ voidp_of_memptr ptr
 
   (* [own_created] for memory that its finalizer frees with [free]. A rollback frees it with
-     [rollback], through a wrapper whose finalizer retries a free that the driver refuses. *)
-  let own_allocation message status deviceptr ~rollback free =
+     [rollback], through a wrapper whose finalizer retries a free that the driver refuses. [report]
+     runs the hook of an earlier call, before the memory is returned or rolled back. *)
+  let own_allocation ?(report = ignore) message status deviceptr ~rollback free =
     let own free () =
       let ptr = memptr_of_voidp Ctypes.(!@deviceptr) in
       let result = Deviceptr { ptr; freed = Atomic.make false } in
       Gc.finalise (finalize free) result;
       result
     in
-    own_created message status ~release:(fun () -> rollback (own rollback ())) (own free)
+    own_created message status
+      ~release:(fun () ->
+        quietly report ();
+        rollback (own rollback ()))
+      (fun () ->
+        report ();
+        own free ())
 
   let mem_alloc ~size_in_bytes =
     let deviceptr = Ctypes.allocate_n hip_deviceptr ~count:1 in
@@ -1156,26 +1163,39 @@ module Stream = struct
     keep_alive stream
 
   (* Runs a finalizer's [free] with device [ordinal] current, then makes the previous device current
-     again. The hook can change the current device, so it hears of the switches only afterwards. *)
+     again. The hook can change the current device, so it hears of the other calls only after the
+     free. A hook that runs in another finalizer meanwhile must leave the device as it found it. *)
   let on_device ordinal free =
     let open Ctypes in
+    let report message status = quietly (check message) status in
     let previous = allocate int 0 in
-    if is_success (Hip.hip_get_device previous) then
+    let queried = Hip.hip_get_device previous in
+    if not (is_success queried) then report "hip_get_device" queried
+    else
       let switched = Hip.hip_set_device ordinal in
       Fun.protect
         ~finally:(fun () ->
           let restored = Hip.hip_set_device !@previous in
-          List.iter (quietly (check "hip_set_device")) [ switched; restored ])
+          report "hip_get_device" queried;
+          report "hip_set_device" switched;
+          report "hip_set_device" restored)
         (fun () -> if is_success switched then free ())
 
   let mem_alloc stream ~size_in_bytes =
     let deviceptr = Ctypes.allocate_n hip_deviceptr ~count:1 in
-    (* The default stream is the current device's. The hook does not hear of a successful query: it
-       could change the device before the allocation. *)
+    (* The default stream is the current device's. The hook hears of the query only after the
+       allocation, since it can change the device. *)
     let device = Ctypes.(allocate int 0) in
+    let unreported = ref None in
+    let report () =
+      let query = !unreported in
+      unreported := None;
+      Option.iter (check "hip_get_device") query
+    in
     if stream == no_stream then (
-      let status = Hip.hip_get_device device in
-      if not (is_success status) then check "hip_get_device" status);
+      let queried = Hip.hip_get_device device in
+      unreported := Some queried;
+      if not (is_success queried) then report ());
     let status =
       Hip.hip_malloc_async deviceptr (Unsigned.Size_t.of_int size_in_bytes)
         (live_stream ~func:"Stream.mem_alloc" stream)
@@ -1196,7 +1216,8 @@ module Stream = struct
       if stream == no_stream then Deviceptr.mem_free
       else free_through ~unused:true stream.stream stream.gate
     in
-    Deviceptr.own_allocation "hip_malloc_async" status deviceptr ~rollback free
+    if not (is_success status) then quietly report ();
+    Deviceptr.own_allocation ~report "hip_malloc_async" status deviceptr ~rollback free
 
   let memcpy_H_to_D_unsafe ~dst:(Deviceptr { ptr = dst; freed }) ~(src : unit Ctypes.ptr)
       ~size_in_bytes stream =
