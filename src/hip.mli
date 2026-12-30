@@ -31,6 +31,9 @@
     - Peer-to-peer copies take device ordinals ({!Device.t}) instead of contexts.
     - Contexts are deprecated in HIP in favor of the current device ({!Device.set_current}); the
       {!Context} module is provided for CUDA-driver-API-style code and works with primary contexts.
+    - {!Context.create} and {!Context.pop_current} do not change the current device. Code that uses
+      them to switch devices gets no error, and its work goes to the wrong device: call
+      {!Device.set_current} instead (see {!Context}).
     - Events do not support the CUDA "external" record/wait flags. *)
 
 type result
@@ -290,7 +293,16 @@ end
 
 (** All of HIP's context management functionality. Note that contexts are deprecated on the AMD
     platform in favor of the current device: this module is provided for compatibility with
-    CUDA-driver-API-style code (cudajit); it works with primary contexts. *)
+    CUDA-driver-API-style code (cudajit); it works with primary contexts.
+
+    In CUDA, the current context is the top of the thread's context stack. HIP keeps the thread's
+    current device apart from that stack, and what acts on the current device ignores the stack:
+    - {!Context.push_current} and {!Context.set_current} change both.
+    - {!Context.create} and {!Context.pop_current} change only the stack.
+    - {!Device.set_current} changes only the current device.
+
+    So to use another device for a while, do not push and pop: save {!Device.get_current}, call
+    {!Device.set_current}, and call it again with the saved device at the end. *)
 module Context : sig
   type t
 
@@ -314,6 +326,9 @@ module Context : sig
   val create : flags -> Device.t -> t
   (** NOTE: on HIP this is deprecated; prefer {!get_primary}, which stands for the same device and
       never touches the context stack, not even when its result is garbage-collected.
+
+      Unlike in CUDA, the current device stays as it was: call {!Device.set_current} to use the
+      context's device.
 
       Creating the context also pushes it on the thread's context stack. The context is destroyed
       when it is garbage-collected, or at once if {!hip_call_hook} raises after the creation. HIP
@@ -343,9 +358,15 @@ module Context : sig
   (** The device of the current context. *)
 
   val pop_current : unit -> t
-  (** Detaches the top context from the current thread's stack and returns it. *)
+  (** Detaches the top context from the current thread's stack and returns it. Unlike in CUDA, the
+      current device stays as it was, whatever entry is now on top: to go back to another device,
+      call {!Device.set_current}. *)
 
   val get_current : unit -> t
+  (** The context of the current device ({!Device.get_current}). Unlike in CUDA, it need not be the
+      top of the context stack: a {!create} or a {!pop_current} does not change it. To change it,
+      call {!Device.set_current}. *)
+
   val push_current : t -> unit
   val set_current : t -> unit
 
