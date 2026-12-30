@@ -78,7 +78,7 @@ let[@inline never] record_and_drop kernel =
   launch kernel stream (Stream.mem_alloc stream ~size_in_bytes);
   Delimited_event.record stream
 
-(* Whether the allocation was collected: after its own finalizer ran, which was attached first. *)
+(* Returns a flag that is set once the allocation was found unreachable. *)
 let[@inline never] drop_on_default_stream finish =
   let collected = ref false in
   let ptr = Stream.mem_alloc Stream.no_stream ~size_in_bytes in
