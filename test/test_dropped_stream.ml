@@ -28,7 +28,7 @@ let launch kernel stream ptr =
 let watched =
   [
     "hip_stream_synchronize"; "hip_stream_destroy"; "hip_event_destroy"; "hip_free_async";
-    "hip_free";
+    "hip_free"; "hip_get_device"; "hip_set_device";
   ]
 
 let collect () =
@@ -78,6 +78,14 @@ let[@inline never] record_and_drop kernel =
   launch kernel stream (Stream.mem_alloc stream ~size_in_bytes);
   Delimited_event.record stream
 
+(* Whether the allocation was collected: after its own finalizer ran, which was attached first. *)
+let[@inline never] drop_on_default_stream finish =
+  let collected = ref false in
+  let ptr = Stream.mem_alloc Stream.no_stream ~size_in_bytes in
+  Gc.finalise (fun _ -> collected := true) ptr;
+  finish ptr;
+  collected
+
 let destroy_refusing stream =
   Graph.begin_capture stream;
   let refused =
@@ -124,6 +132,20 @@ let () =
         drop_after kernel (fun stream ptr ->
             Stream.mem_free stream ptr;
             Stream.destroy stream));
+    (* The first query is the allocation's. The finalizer's own calls are reported after its free. *)
+    let query = "hip_get_device" and switch = "hip_set_device" in
+    let test_on_default_stream name ~accept finish =
+      test name ~accept (fun () ->
+          let collected = drop_on_default_stream finish in
+          collect ();
+          if not !collected then failwith (name ^ ": the allocation was not collected"))
+    in
+    test_on_default_stream "allocation on the default stream dropped"
+      ~accept:[ [ query; free_async; query; switch; switch ] ]
+      ignore;
+    test_on_default_stream "explicit free on the default stream, then dropped"
+      ~accept:[ [ query; free_async ] ]
+      (Stream.mem_free Stream.no_stream);
     let event_destroy = "hip_event_destroy" in
     test "event dropped with both"
       ~accept:[ [ sync; event_destroy; destroy; free ] ]
