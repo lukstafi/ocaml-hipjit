@@ -372,7 +372,10 @@ module Context : sig
 
   val synchronize : unit -> unit
   (** Blocks until all the current device's tasks complete ([hipDeviceSynchronize]; HIP deprecates
-      [hipCtxSynchronize], for primary-context usage the semantics coincide). *)
+      [hipCtxSynchronize], for primary-context usage the semantics coincide).
+
+      During a graph capture, HIP refuses this and invalidates every open capture, in any mode and
+      on any thread: see {!Graph.begin_capture}. *)
 
   type limit = STACK_SIZE | PRINTF_FIFO_SIZE | MALLOC_HEAP_SIZE
 
@@ -931,7 +934,8 @@ module Graph : sig
   type capture_mode = GLOBAL | THREAD_LOCAL | RELAXED
   (** [hipStreamCaptureMode]. [GLOBAL] (the HIP default) invalidates the capture on potentially
       unsafe API calls from any thread; [THREAD_LOCAL] restricts that to the capturing thread;
-      [RELAXED] imposes no cross-thread restrictions. *)
+      [RELAXED] imposes no cross-thread restrictions. Some calls invalidate a capture in any mode
+      and from any thread all the same: see {!begin_capture}. *)
 
   val sexp_of_capture_mode : capture_mode -> Sexplib0.Sexp.t
 
@@ -979,8 +983,9 @@ module Graph : sig
       [RELAXED] mode has no such limit.
 
       A call that only asks about work, or waits for it, can invalidate a capture. These are
-      {!Stream.is_ready}, {!Stream.synchronize}, {!Event.query}, {!Event.synchronize}, and for an
-      unreleased event {!Delimited_event.query}, {!Delimited_event.synchronize} and
+      {!Context.synchronize}, {!Stream.is_ready}, {!Stream.synchronize}, {!Event.query},
+      {!Event.synchronize}, and for an unreleased event {!Delimited_event.query},
+      {!Delimited_event.synchronize} and
       {!Stream.total_unreleased_unfinished_delimited_events}. For an event, what counts is the
       stream that it was last recorded on, even if that was before the capture. In ROCm 7.1:
       - On the capturing stream, the call raises [Hip_error] and invalidates the capture, in any
@@ -992,6 +997,8 @@ module Graph : sig
         if that is a [GLOBAL] one, begun on any thread, or a [THREAD_LOCAL] one begun on the calling
         thread. Other captures do not matter to the call, nor it to them.
       - On {!Stream.no_stream}, the call works as usual, and the capture stays valid.
+      - {!Context.synchronize}, which waits for no particular stream, raises [Hip_error] and
+        invalidates every open capture of the process, in any mode and begun on any thread.
 
       Once {!end_capture} has ended the capture, the same call works again, unless another open
       capture has the same effect on it. What {!end_capture} leaves to the caller holds here too.
@@ -1023,9 +1030,9 @@ module Graph : sig
       of the domain. What remains for the caller to prevent:
       - Another domain must not use the stream during this call, and no HIP call on it may still be
         running on another thread. Such work can end up in the empty capture and be lost.
-      - A synchronous copy or memset on another thread can invalidate the empty capture too. The
-        stream then goes on refusing work, until {!begin_capture} and this function make an empty
-        capture that ends well.
+      - A synchronous copy or memset, or {!Context.synchronize}, on another thread can invalidate
+        the empty capture too. The stream then goes on refusing work, until {!begin_capture} and
+        this function make an empty capture that ends well.
 
       {!hip_call_hook} hears of the calls for the empty capture after that of the refusal; after an
       unjoined capture they start with a [hipStreamQuery], which HIP refuses. What the hook raises
