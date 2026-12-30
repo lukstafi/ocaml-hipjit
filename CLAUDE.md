@@ -56,13 +56,19 @@ Bindings to AMD HIP (`amdhip64`) and hiprtc, deliberately mirroring
 - Events have no CUDA "external" flags; `release_stream` needs no context switching (HIP tracks
   the event's device internally).
 - A stream's allocation must not hold the stream (a launch makes the stream hold the allocation):
-  its finalizer holds only the handle and a `stream_gate`. It calls `hipFreeAsync` while the handle
-  exists and `hipFree` once `Stream.destroy` has drained the stream; `Stream.mem_free` does the
-  same. Every other call takes the handle from `live_stream`, which raises once destruction starts.
+  its finalizer holds only the stream's `Gate`. It calls `hipFreeAsync` while the handle exists and
+  `hipFree` once `Stream.destroy` has drained the stream; `Stream.mem_free` does the same.
   ROCm 7.1's `hipFree` does not wait for pool memory, whatever its documentation says, and its
   `hipFreeAsync` dereferences a destroyed stream. An unreleased `Delimited_event` does hold its
   stream, whose finalizer destroys the event; that plain cycle is collected, as no finalizer closure
   is part of it.
+- A finalizer of the program can destroy a stream at any allocation, also of a HIP call's arguments.
+  So the handle is private to `Gate`, which lends it for one call (`Gate.hold`) and has HIP destroy
+  the stream only when nobody holds it. Every operation goes through `with_live_stream`, which raises
+  once destruction starts, or through `enqueue` if it queues work: a destruction during the call can
+  have synchronized the stream before the work was queued, so `enqueue` then does it again, and
+  `Gate.is_drained`, which lets `hipFree` run, counts these synchronizations. Check the status after
+  the hold, not in it, so that a hook which destroys the stream has HIP do it at once.
 - A finalizer's release goes through `finalize`. While `open_captures` is not zero, it attaches
   itself to the value again with `Gc.finalise` and leaves it to a later collection: HIP refuses most
   releases during a graph capture, and ROCm 7.1 refuses `hipFreeAsync` whichever thread captures in
@@ -72,7 +78,7 @@ Bindings to AMD HIP (`amdhip64`) and hiprtc, deliberately mirroring
   that saves a value in the very collection that releases it. `hip.mli` warns of it. Modules are
   covered: they are unloaded from `Gc.finalise_last`, whose closure must hold only a copy of the
   handle.) Every way out of a capture must reach `retire_captures` (`Graph.end_capture`, or
-  `Stream.leave` once the driver destroyed the stream), and only one may count a capture off. So
+  `Gate.leave` once the driver destroyed the stream), and only one may count a capture off. So
   nothing that allocates comes
   between HIP's answer to a begin or an end and its counting, or a finalizer could raise, end the
   capture or destroy the stream there: both are C stubs, and `Hip_ffi.C` runs `count_capture` and
@@ -208,8 +214,10 @@ compile), then with the SDK directory moved away (must start; hiprtc raises `Lib
 - `test/test_dropped_stream` (GPU): the clean-up calls HIP receives, in order, when a stream and
   its allocation are dropped, freed or destroyed in each combination.
 - `test/test_destroyed_stream` (GPU): each operation that takes a stream raises on a destroyed one,
-  with no HIP call. Its first pass destroys the stream inside a finalizer's free, which keeps the
-  handle valid, so an unguarded operation is reported rather than crashing. A new operation taking a
+  with no HIP call, and completes before the destruction if a finalizer destroys the stream during it
+  (`test_capture_releases` does that for the begin and end of a capture). Its first pass destroys the
+  stream inside a finalizer's free, which keeps the handle valid, so an unguarded operation is
+  reported rather than crashing. A new operation taking a
   stream goes on its list. It sees calls through `hip_call_hook`, so a call that returns no status
   must be reported as `check "<name>" HIP_SUCCESS` (only `error_name`/`error_string` are exempt: the
   hook can call them).

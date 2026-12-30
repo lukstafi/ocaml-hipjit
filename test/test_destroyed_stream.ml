@@ -1,5 +1,5 @@
 (* Every operation on a destroyed stream raises before HIP is called, except [Stream.mem_free],
-   which test_dropped_stream covers. *)
+   which test_dropped_stream covers. A stream that is destroyed during an operation outlives it. *)
 open Hip
 
 let size_in_bytes = 64
@@ -80,6 +80,69 @@ let run stream (name, operation) =
   else Printf.printf "%s: FAIL (%s after [%s])\n%!" name outcome (String.concat "; " !calls);
   passed
 
+(* These two need a scenario around them: test_capture_releases has the same case for them. *)
+let captures = [ "Graph.begin_capture"; "Graph.end_capture" ]
+
+let queue_no_work =
+  [
+    "Stream.get_device"; "Stream.get_device_id"; "Stream.is_ready"; "Stream.mem_alloc";
+    "Stream.synchronize";
+  ]
+
+(* In words. It skips some of the allocations, since HIP is slow to make the stream of each try. *)
+let step = 23
+
+type outcome = Returned | Refused | Raised
+
+(* A finalizer destroys the stream, and then raises if [raising], at an allocation of the operation,
+   each time a later one. The operation raises before its HIP call, or HIP accepts it and destroys
+   the stream only then. In between comes a synchronization for the work that the operation queued:
+   the finalizer's can have been too early. *)
+let destroyed_during ~raising (name, operation) =
+  let problem = ref None and met = ref false in
+  let fail reason = if !problem = None then problem := Some reason in
+  let queues = not (List.mem name queue_no_work) in
+  let rec from offset =
+    let stream = Stream.create () in
+    let synchronized = ref 0 and destroyed = ref 0 and outlived = ref false in
+    let ran = ref false in
+    let hook ~message ~status =
+      match message with
+      | "hip_stream_synchronize" -> incr synchronized
+      | "hip_stream_destroy" ->
+          if is_success status then incr destroyed else fail "HIP refused to destroy the stream"
+      | _ -> ()
+    in
+    let nested () =
+      ran := true;
+      Stream.destroy stream;
+      outlived := !destroyed = 0;
+      if raising then raise Exit
+    in
+    let outcome = ref Returned in
+    let more =
+      with_hook hook (fun () ->
+          Test_support.with_nested_at offset ~nested (fun () ->
+              match operation stream with
+              | () -> ()
+              | exception Use_after_free { arg = "stream"; _ } -> outcome := Refused
+              | exception Exit when raising -> outcome := Raised
+              | exception exn -> fail (Printexc.to_string exn)))
+    in
+    if !ran && !destroyed <> 1 then fail "the stream was not destroyed once";
+    if !outlived && if queues then !synchronized = 2 else !outcome <> Refused then met := true;
+    Stream.destroy stream;
+    if more && !problem = None then from (offset + step)
+  in
+  from 0;
+  if not !met then
+    fail
+      ("it was never overlapped between its check and the end of its HIP call"
+      ^ if queues then ", and synchronized again" else "");
+  Printf.printf "%s: %s\n%!" name
+    (match !problem with None -> "PASS" | Some reason -> "FAIL, " ^ reason);
+  !problem = None
+
 (* [hipGetStreamDeviceId] returns no status, so its report, which [run] relies on, has a check of
    its own. The hook also shows that it can call [error_name] without running itself again. *)
 let get_device_id_is_reported () =
@@ -141,6 +204,17 @@ let () =
     let all stream = List.for_all Fun.id (List.map (run stream) operations) in
     print_endline "While a finalizer holds the handle:";
     if not (with_valid_handle all) then exit 1;
+    let all_overlapped ~raising chosen =
+      List.filter (fun (name, _) -> chosen name) operations
+      |> List.map (destroyed_during ~raising)
+      |> List.for_all Fun.id
+    in
+    print_endline "Destroyed by a finalizer during the operation:";
+    if not (all_overlapped ~raising:false (fun name -> not (List.mem name captures))) then exit 1;
+    (* One operation that queues work, and one that does not: the others treat it alike. *)
+    print_endline "Destroyed by a finalizer that then raises:";
+    let two = [ "Stream.get_device"; "Stream.launch_kernel" ] in
+    if not (all_overlapped ~raising:true (fun name -> List.mem name two)) then exit 1;
     print_endline "After the handle is gone:";
     let stream = Stream.create () in
     let released = Delimited_event.record stream in

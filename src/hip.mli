@@ -99,7 +99,9 @@ val hip_call_hook : (message:string -> status:result -> unit) option ref
     change is for.
 
     The calls behind a free on {!Stream.no_stream} (see {!Stream.mem_free}) are reported only after
-    the last of them, when the previous device is current again. *)
+    the last of them, when the previous device is current again. An operation during which its stream
+    was destroyed is reported after the calls that complete the destruction (see
+    {!Stream.destroy}). *)
 
 val init : ?flags:int -> unit -> unit
 (** Must be called before any other function. [flags] must be [0]. See
@@ -602,6 +604,11 @@ module Stream : sig
 
       If {!mem_free} or the finalizer of one of the stream's allocations is freeing at the same
       time, the driver destruction happens when that free is done, and {!mem_free} raises its error.
+
+      Any other operation on the stream also completes first if this is called during it, as a
+      finalizer of the program can do at an allocation inside the operation. The operation then
+      waits for the work that it queued before the driver destroys the stream. It does not raise the
+      errors of these steps, which only {!hip_call_hook} hears of.
 
       Once destruction starts, every function that would pass the stream to HIP raises
       {!Use_after_free} instead, also when called from a hook during the destruction. Only

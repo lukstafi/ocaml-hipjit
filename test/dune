@@ -158,7 +158,7 @@
  (modules test_destroyed_stream)
  (enabled_if
   (<> %{env:HIPJIT_NO_GPU=false} true))
- (libraries hip hiprtc)
+ (libraries hip hiprtc test_support)
  (action
   (pipe-stdout
    (run %{test})
