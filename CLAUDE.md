@@ -66,7 +66,10 @@ Bindings to AMD HIP (`amdhip64`) and hiprtc, deliberately mirroring
 - A finalizer's release goes through `finalize`, which holds it while `open_captures` is not zero: HIP
   refuses most releases during a graph capture, and ROCm 7.1 refuses `hipFreeAsync` whichever thread
   captures in whichever mode. `retire_captures` runs what is held; every way out of a capture must
-  reach it (`Graph.end_capture`, or `Stream.leave` once the driver destroyed the stream). A capturing
+  reach it (`Graph.end_capture`, or `Stream.leave` once the driver destroyed the stream), and only one
+  may count a capture off. So nothing that allocates comes between HIP's answer to a begin or an end
+  and its counting, or a finalizer could raise, end the capture or destroy the stream there: both are
+  C stubs, and `Hip_ffi.C` runs `count_capture` and `uncount_capture` next to them. A capturing
   stream's own finalizer is never held, since only it can still end that capture. A held release can
   run on another thread, so it must not depend on the current device (default stream memory uses
   `Stream.free_on_default_stream`) or context stack (context finalizers use `quietly`, which holds
@@ -75,7 +78,7 @@ Bindings to AMD HIP (`amdhip64`) and hiprtc, deliberately mirroring
   marked as invalidated, and streams that joined the capture as capturing: all work and frees on them
   are refused. An empty capture clears the marks, before the held releases run. The C stub
   `hip_ffi/end_capture_stubs.c` makes all the calls under the runtime lock, so that no finalizer or
-  thread of the domain can reach the empty capture. (Every other HIP call releases the lock.) A
+  thread of the domain can reach the empty capture. (`hip_ffi/begin_capture_stubs.c` keeps it too; every other HIP call releases it.) A
   binding of a function that registers a host callback would need its no-deadlock argument checked.
 - After `hipErrorStreamCaptureUnjoined` the stream stays marked as capturing, so that the empty
   capture is refused too, until a refused `hipStreamQuery` marks it as invalidated. The same stub
