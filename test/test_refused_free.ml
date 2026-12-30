@@ -21,7 +21,7 @@ let refuse capture message free ptr =
   Graph.begin_capture capture;
   let refusal = expect_refusal message (fun () -> free ptr) in
   end_capture capture;
-  (* Keep the finalizer from retrying when the capture ends. *)
+  (* Keep the finalizer from running during the capture: it would wait for a later collection. *)
   ignore (Sys.opaque_identity ptr);
   refusal
 
@@ -82,11 +82,14 @@ let test_finalizer capture message alloc free =
   with_hook collect_in_hook (fun () ->
       ignore (expect_refusal message drop);
       Gc.full_major ();
-      let ptr = Option.get !saved in
-      if !calls <> [ false ] || Deviceptr.is_freed ptr then
+      if !calls <> [ false ] || Deviceptr.is_freed (Option.get !saved) then
         failwith (message ^ " finalizer did not wait for the capture");
       end_capture capture;
-      if !calls <> [ true; false ] || not (Deviceptr.is_freed ptr) then
+      Gc.full_major ();
+      if !calls <> [ false ] then failwith (message ^ " freed while the program holds the pointer");
+      saved := None;
+      Gc.full_major ();
+      if !calls <> [ true; false ] then
         failwith (message ^ " expected the finalizer to free after the capture"))
 
 (* Memory that was freed behind the binding's back: its finalizer must never run, since HIP can use
