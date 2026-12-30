@@ -515,11 +515,8 @@ type stream_gate = {
   capturing : bool Atomic.t;  (* The stream has a capture counted in [open_captures]. *)
 }
 
-(* Whether this call counted the capture: a stream has at most one. *)
 let open_capture gate =
-  let opened = Atomic.compare_and_set gate.capturing false true in
-  if opened then Atomic.incr open_captures;
-  opened
+  if Atomic.compare_and_set gate.capturing false true then Atomic.incr open_captures
 
 let close_capture gate =
   if Atomic.compare_and_set gate.capturing true false && Atomic.fetch_and_add open_captures (-1) = 1
@@ -1592,13 +1589,14 @@ module Graph = struct
   let begin_capture ?(mode = GLOBAL) stream =
     let hip_stream = live_stream ~func:"Graph.begin_capture" stream in
     (* Counted before the driver call, after which a finalizer can already do harm. *)
-    let opened = open_capture stream.gate in
-    let began = ref false in
+    open_capture stream.gate;
+    let is_open = ref false in
     Fun.protect
-      ~finally:(fun () -> if opened && not !began then close_capture stream.gate)
+      ~finally:(fun () -> if not !is_open then close_capture stream.gate)
       (fun () ->
         let status = Hip.hip_stream_begin_capture hip_stream (hip_of_capture_mode mode) in
-        began := is_success status;
+        (* HIP reports an illegal state when the stream is capturing already. *)
+        is_open := is_success status || status = HIP_ERROR_ILLEGAL_STATE;
         check "hip_stream_begin_capture" status);
     stream.capture_baseline <- Some !(stream.args_lifetimes)
 
