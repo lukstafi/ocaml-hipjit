@@ -72,7 +72,9 @@ val error_string : result -> string
 val hip_call_hook : (message:string -> status:result -> unit) option ref
 (** When set, the callback is invoked after every HIP call with the function name (converted to
     snake case) and its status, before errors are raised as exceptions. Useful for logging.
-    [hipGetStreamDeviceId], which returns no status, is reported as a success. The calls behind
+    [hipGetStreamDeviceId], which returns no status, is reported as a success. So is a query of an
+    event or a stream ([hipEventQuery], [hipStreamQuery]) that HIP answers with
+    [HIP_ERROR_NOT_READY]: the work is still pending, which is no error. The calls behind
     {!error_name} and {!error_string} are not reported, so that the hook can use these functions.
 
     The hook can raise. If it does so after the driver created something, the constructor attempts
@@ -751,7 +753,8 @@ module Stream : sig
 
   val total_unreleased_unfinished_delimited_events : t -> int * int * int
   (** Debugging helper: (total, unreleased, unreleased-and-unfinished) delimited events owned by
-      the stream. *)
+      the stream. An event is unfinished while {!Delimited_event.query} returns [false], that is,
+      while work it captured is still pending. *)
 
   val get_total_live_streams : unit -> int
   (** Debugging helper: the number of streams created and not yet destroyed. *)
