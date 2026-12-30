@@ -26,6 +26,11 @@
   during its query as unreleased, and as unfinished if its work was pending. Such a pending event
   counted as unfinished but not as unreleased (#66).
 
+- A finalizer of the program that raises during `Graph.begin_capture` or `Graph.end_capture` no longer
+  leaves a capture counted as open after its end. From then on, finalizers released nothing for the
+  rest of the process. This is fixed for native code only: bytecode can run a finalizer at any
+  function call (#70).
+
 - `Stream.destroy` destroys the stream also when a finalizer of the program raises during it. The
   exception could keep HIP from ever destroying the stream: if it was capturing, its capture stayed
   open, and HIP then refused allocations and frees. Or it could leave that capture counted as open,
