@@ -11,7 +11,8 @@
   Explicit releases are unchanged (#26).
 
 - The finalizer of memory allocated on `Stream.no_stream` frees it on the default stream of the device
-  that was current at the allocation. It used the device current at the collection (#26).
+  that was current at the allocation. It used the device current at the collection (#26). After an
+  explicit free it makes no HIP call (#25).
 
 - The documentation now says that `Stream.mem_free` and `Stream.mem_alloc` on `Stream.no_stream` must
   not be called during a graph capture. HIP then crashes the process instead of returning an error,

@@ -1204,9 +1204,11 @@ module Stream = struct
        neither would ever be collected. *)
     let free = free_through stream.stream stream.gate in
     let free =
-      if stream == no_stream then
+      if stream == no_stream then (
         let ordinal = Ctypes.(!@device) in
-        fun ptr -> on_device ordinal (fun () -> free ptr)
+        (* After an explicit free there is nothing to switch the device for. This is no claim: [free]
+           still decides who frees. *)
+        fun ptr -> if not (Deviceptr.is_freed ptr) then on_device ordinal (fun () -> free ptr))
       else free
     in
     (* The hook can have destroyed [stream]. [no_stream] is the default stream of whichever device
