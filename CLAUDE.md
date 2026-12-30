@@ -222,7 +222,9 @@ compile), then with the SDK directory moved away (must start; hiprtc raises `Lib
 - `test/test_provenance.ml` prints only machine-independent facts; run it with
   `HIPJIT_SHOW_PROVENANCE=true` to dump the actual libraries, driver and firmware values.
 - `test/test_dropped_stream` (GPU): the clean-up calls HIP receives, in order, when a stream and
-  its allocation are dropped, freed or destroyed in each combination.
+  its allocation are dropped, freed or destroyed in each combination. A case that launches a kernel
+  checks that the kernel is running before it queues a free or an event after it, and that work is
+  pending when the clean-up starts: a new such case must too.
 - `test/test_destroyed_stream` (GPU): each operation that takes a stream raises on a destroyed one,
   with no HIP call, and completes before the destruction if the stream is destroyed during it, at each
   allocation in turn (`test_capture_releases` does that for the begin and end of a capture). A real

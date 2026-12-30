@@ -4,26 +4,35 @@ open Hip
 
 let size_in_bytes = 1 lsl 20
 
-(* Long enough that the kernel is normally still running when its stream is dropped. *)
-let source =
-  {|extern "C" __global__ void spin(unsigned *data) {
-  unsigned x = data[0];
-  for (int i = 0; i < 20000000; ++i) x = x * 1664525u + 1013904223u;
-  data[0] = x;
-}|}
-
 let compile () =
   let arch = (Device.get_attributes (Device.get ~ordinal:0)).gcn_arch_name in
   let code =
-    Hiprtc.compile_to_code ~hip_src:source ~name:"spin.hip"
+    Hiprtc.compile_to_code ~hip_src:Test_support.spin_source ~name:"spin.hip"
       ~options:[ "--offload-arch=" ^ arch ]
       ~with_debug:false
   in
   Module.get_function (Module.load_data_ex code []) ~name:"spin"
 
+(* Any work counts: also a free or an event that was queued after the kernel. *)
+let require_pending stream =
+  if Stream.is_ready stream then failwith "the work ended before the clean-up"
+
 let launch kernel stream ptr =
+  Stream.memset_d32 ptr 0 ~length:1 stream;
   Stream.launch_kernel kernel ~grid_dim_x:1 ~block_dim_x:1 ~shared_mem_bytes:0 stream
-    [ Stream.Tensor ptr ]
+    [ Stream.Tensor ptr ];
+  (* Here nothing comes after the kernel, so this shows that the kernel itself is still running when
+     the case goes on to its free, event or destruction. *)
+  require_pending stream
+
+(* Whether work was still pending when the last stream from [note_pending] was finalized, if it
+   was. *)
+let finalized_pending = ref None
+
+(* The last function registered is called first, so before the one from [Stream.create], which waits
+   for the work. The stream must not be destroyed explicitly. *)
+let note_pending stream =
+  Gc.finalise (fun stream -> finalized_pending := Some (not (Stream.is_ready stream))) stream
 
 let watched =
   [
@@ -60,10 +69,25 @@ let test name ?(on_call = fun _ -> ()) ~accept f =
   if Stream.get_total_live_streams () <> live then failwith (name ^ ": wrong live count");
   print_endline "PASS"
 
+(* Runs [f], which launches a kernel and drops its stream after [note_pending], and collects. Work
+   must still be pending when the stream is finalized, not only when [f] returns. *)
+let drop_pending f =
+  finalized_pending := None;
+  f ();
+  collect ();
+  match !finalized_pending with
+  | Some true -> ()
+  | Some false -> failwith "the work ended before its stream was finalized"
+  | None -> failwith "the stream was not finalized"
+
 let[@inline never] drop_both ?kernel () =
   let stream = Stream.create () in
   let ptr = Stream.mem_alloc stream ~size_in_bytes in
-  Option.iter (fun kernel -> launch kernel stream ptr) kernel
+  Option.iter
+    (fun kernel ->
+      launch kernel stream ptr;
+      note_pending stream)
+    kernel
 
 let[@inline never] drop_after kernel finish =
   let stream = Stream.create () in
@@ -76,6 +100,7 @@ let[@inline never] drop_after kernel finish =
 let[@inline never] record_and_drop kernel =
   let stream = Stream.create () in
   launch kernel stream (Stream.mem_alloc stream ~size_in_bytes);
+  note_pending stream;
   Delimited_event.record stream
 
 (* Returns a flag that is set once the allocation was found unreachable. *)
@@ -116,7 +141,7 @@ let () =
     let free_async = "hip_free_async" and free = "hip_free" in
     test "both dropped after a launch"
       ~accept:[ [ sync; destroy; free ] ]
-      (fun () -> drop_both ~kernel ());
+      (fun () -> drop_pending (drop_both ~kernel));
     test "both dropped without a launch"
       ~accept:[ [ sync; destroy; free ]; [ free_async; sync; destroy ] ]
       (fun () -> drop_both ());
@@ -125,12 +150,17 @@ let () =
       (fun () -> drop_after kernel (fun stream _ -> Stream.destroy stream));
     test "explicit free, then both dropped"
       ~accept:[ [ free_async; sync; destroy ] ]
-      (fun () -> drop_after kernel Stream.mem_free);
+      (fun () ->
+        drop_pending (fun () ->
+            drop_after kernel (fun stream ptr ->
+                Stream.mem_free stream ptr;
+                note_pending stream)));
     test "explicit free and destroy"
       ~accept:[ [ free_async; sync; destroy ] ]
       (fun () ->
         drop_after kernel (fun stream ptr ->
             Stream.mem_free stream ptr;
+            require_pending stream;
             Stream.destroy stream));
     (* A free on the default stream makes the memory's own device current, and then the previous
        one. With one device this shows the calls, not that a free under another device is right. *)
@@ -175,7 +205,7 @@ let () =
     let event_destroy = "hip_event_destroy" in
     test "event dropped with both"
       ~accept:[ [ sync; event_destroy; destroy; free ] ]
-      (fun () -> ignore (record_and_drop kernel));
+      (fun () -> drop_pending (fun () -> ignore (record_and_drop kernel)));
     (* Its stream's finalizer would destroy the event, so it waits until the event is released. *)
     test "event kept when both are dropped"
       ~accept:[ [ event_destroy; sync; destroy; free ] ]
@@ -183,7 +213,7 @@ let () =
         let live = Stream.get_total_live_streams () in
         let event = record_and_drop kernel in
         collect ();
-        ignore (Delimited_event.query event);
+        if Delimited_event.query event then failwith "the work ended before the collection";
         Delimited_event.synchronize event;
         collect ();
         if Stream.get_total_live_streams () <> live then
