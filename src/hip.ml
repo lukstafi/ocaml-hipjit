@@ -552,10 +552,14 @@ let sexp_of_stream
       Sexplib0.Sexp.List [ Sexplib0.Sexp.Atom "destroyed"; sexp_of_atomic_bool destroyed ];
     ]
 
-(* Follows a HIP call that is the last use of [stream]: otherwise the stream's finalizer could
-   destroy the handle while the call's arguments are being prepared. A live allocation of the
-   stream does not prevent that (see [Stream.mem_alloc]). *)
-let keep_alive (stream : stream) = ignore (Sys.opaque_identity stream)
+(* Follows a HIP call that is the last use of [value], a stream or a device pointer: otherwise its
+   finalizer could destroy the handle or free the memory while the call's arguments are being
+   prepared. A live allocation of a stream does not keep the stream (see [Stream.mem_alloc]).
+
+   Every operation on a device pointer ends with this, except for the frees, which mark the pointer
+   first and keep it in [Deviceptr.check_free], and [Stream.launch_kernel], which retains its
+   arguments for longer. *)
+let keep_alive value = ignore (Sys.opaque_identity value)
 
 (* The handle of a stream that is not destroyed. Every HIP call on behalf of a caller takes the
    handle from here, except a free, which goes through the stream's gate. *)
@@ -881,12 +885,13 @@ module Deviceptr = struct
     let status = Hip.hip_malloc deviceptr @@ Unsigned.Size_t.of_int size_in_bytes in
     own_allocation "hip_malloc" status deviceptr ~rollback:mem_free mem_free
 
-  let memcpy_H_to_D_unsafe ~dst:(Deviceptr { ptr = dst; freed }) ~(src : unit Ctypes.ptr)
-      ~size_in_bytes =
+  let memcpy_H_to_D_unsafe ~dst:(Deviceptr { ptr = dst; freed } as allocation)
+      ~(src : unit Ctypes.ptr) ~size_in_bytes =
     check_freed ~func:"Deviceptr.memcpy_H_to_D" [ ("dst", freed) ];
     check "hip_memcpy_H_to_D"
     @@ Hip.hip_memcpy_H_to_D (voidp_of_memptr dst) src
-    @@ Unsigned.Size_t.of_int size_in_bytes
+    @@ Unsigned.Size_t.of_int size_in_bytes;
+    keep_alive allocation
 
   let memcpy_H_to_D ?host_offset ?length ?dst_offset ~dst ~src () =
     memcpy_H_to_D_impl ?host_offset ?length ?dst_offset ~dst ~src memcpy_H_to_D_unsafe
@@ -897,31 +902,34 @@ module Deviceptr = struct
     memcpy_H_to_D ~dst ~src ();
     dst
 
-  let memcpy_D_to_H_unsafe ~(dst : unit Ctypes.ptr) ~src:(Deviceptr { ptr = src; freed })
-      ~size_in_bytes =
+  let memcpy_D_to_H_unsafe ~(dst : unit Ctypes.ptr)
+      ~src:(Deviceptr { ptr = src; freed } as allocation) ~size_in_bytes =
     check_freed ~func:"Deviceptr.memcpy_D_to_H" [ ("src", freed) ];
     check "hip_memcpy_D_to_H"
     @@ Hip.hip_memcpy_D_to_H dst (voidp_of_memptr src)
-    @@ Unsigned.Size_t.of_int size_in_bytes
+    @@ Unsigned.Size_t.of_int size_in_bytes;
+    keep_alive allocation
 
   let memcpy_D_to_H ?host_offset ?length ?src_offset ~dst ~src () =
     memcpy_D_to_H_impl ?host_offset ?length ?src_offset ~dst ~src memcpy_D_to_H_unsafe
 
   let memcpy_D_to_D ?kind ?length ?size_in_bytes ?(dst_offset = 0) ?(src_offset = 0)
-      ~dst:(Deviceptr { ptr = dst; freed = dst_freed })
-      ~src:(Deviceptr { ptr = src; freed = src_freed }) () =
+      ~dst:(Deviceptr { ptr = dst; freed = dst_freed } as dst_allocation)
+      ~src:(Deviceptr { ptr = src; freed = src_freed } as src_allocation) () =
     check_freed ~func:"Deviceptr.memcpy_D_to_D" [ ("dst", dst_freed); ("src", src_freed) ];
     let size_in_bytes = get_size_in_bytes ?kind ?length ?size_in_bytes "memcpy_D_to_D" in
     let dst = Unsigned.UInt64.add dst (Unsigned.UInt64.of_int dst_offset) in
     let src = Unsigned.UInt64.add src (Unsigned.UInt64.of_int src_offset) in
     check "hip_memcpy_D_to_D"
     @@ Hip.hip_memcpy_D_to_D (voidp_of_memptr dst) (voidp_of_memptr src)
-    @@ Unsigned.Size_t.of_int size_in_bytes
+    @@ Unsigned.Size_t.of_int size_in_bytes;
+    keep_alive dst_allocation;
+    keep_alive src_allocation
 
   (** Provide either both [kind] and [length], or just [size_in_bytes]. *)
   let memcpy_peer ?kind ?length ?size_in_bytes ?(dst_offset = 0) ?(src_offset = 0)
-      ~dst:(Deviceptr { ptr = dst; freed = dst_freed }) ~dst_device
-      ~src:(Deviceptr { ptr = src; freed = src_freed }) ~src_device () =
+      ~dst:(Deviceptr { ptr = dst; freed = dst_freed } as dst_allocation) ~dst_device
+      ~src:(Deviceptr { ptr = src; freed = src_freed } as src_allocation) ~src_device () =
     check_freed ~func:"Deviceptr.memcpy_peer" [ ("dst", dst_freed); ("src", src_freed) ];
     let size_in_bytes = get_size_in_bytes ?kind ?length ?size_in_bytes "memcpy_peer" in
     let dst = Unsigned.UInt64.add dst (Unsigned.UInt64.of_int dst_offset) in
@@ -929,28 +937,33 @@ module Deviceptr = struct
     check "hip_memcpy_peer"
     @@ Hip.hip_memcpy_peer (voidp_of_memptr dst) (Device.get_ordinal dst_device)
          (voidp_of_memptr src) (Device.get_ordinal src_device)
-    @@ Unsigned.Size_t.of_int size_in_bytes
+    @@ Unsigned.Size_t.of_int size_in_bytes;
+    keep_alive dst_allocation;
+    keep_alive src_allocation
 
-  let memset_d8 ?(offset = 0) (Deviceptr { ptr; freed }) v ~length =
+  let memset_d8 ?(offset = 0) (Deviceptr { ptr; freed } as allocation) v ~length =
     check_freed ~func:"Deviceptr.memset_d8" [ ("ptr", freed) ];
     let ptr = Unsigned.UInt64.add ptr (Unsigned.UInt64.of_int offset) in
     check "hip_memset_d8"
     @@ Hip.hip_memset_d8 (voidp_of_memptr ptr) v
-    @@ Unsigned.Size_t.of_int length
+    @@ Unsigned.Size_t.of_int length;
+    keep_alive allocation
 
-  let memset_d16 ?(offset = 0) (Deviceptr { ptr; freed }) v ~length =
+  let memset_d16 ?(offset = 0) (Deviceptr { ptr; freed } as allocation) v ~length =
     check_freed ~func:"Deviceptr.memset_d16" [ ("ptr", freed) ];
     let ptr = Unsigned.UInt64.add ptr (Unsigned.UInt64.of_int offset) in
     check "hip_memset_d16"
     @@ Hip.hip_memset_d16 (voidp_of_memptr ptr) v
-    @@ Unsigned.Size_t.of_int length
+    @@ Unsigned.Size_t.of_int length;
+    keep_alive allocation
 
-  let memset_d32 ?(offset = 0) (Deviceptr { ptr; freed }) v ~length =
+  let memset_d32 ?(offset = 0) (Deviceptr { ptr; freed } as allocation) v ~length =
     check_freed ~func:"Deviceptr.memset_d32" [ ("ptr", freed) ];
     let ptr = Unsigned.UInt64.add ptr (Unsigned.UInt64.of_int offset) in
     check "hip_memset_d32"
     @@ Hip.hip_memset_d32 (voidp_of_memptr ptr) v
-    @@ Unsigned.Size_t.of_int length
+    @@ Unsigned.Size_t.of_int length;
+    keep_alive allocation
 end
 
 module Module = struct
@@ -1118,7 +1131,12 @@ module Module = struct
     let devptr = allocate_n hip_deviceptr ~count:1 in
     let size_in_bytes = allocate size_t Unsigned.Size_t.zero in
     check "hip_module_get_global" @@ Hip.hip_module_get_global devptr size_in_bytes module_ name;
-    (Deviceptr { ptr = memptr_of_voidp !@devptr; freed = Atomic.make false }, !@size_in_bytes)
+    let result = Deviceptr { ptr = memptr_of_voidp !@devptr; freed = Atomic.make false } in
+    (* The memory is the module's. The closure is a GC root until it runs, so the module cannot be
+       unloaded while the pointer is reachable, also when a finalizer of the caller's makes it
+       reachable again. *)
+    Gc.finalise_last (fun () -> keep_alive module_) result;
+    (result, !@size_in_bytes)
 end
 
 module Stream = struct
@@ -1228,13 +1246,14 @@ module Stream = struct
     if not (is_success status) then quietly report ();
     Deviceptr.own_allocation ~report "hip_malloc_async" status deviceptr ~rollback free
 
-  let memcpy_H_to_D_unsafe ~dst:(Deviceptr { ptr = dst; freed }) ~(src : unit Ctypes.ptr)
-      ~size_in_bytes stream =
+  let memcpy_H_to_D_unsafe ~dst:(Deviceptr { ptr = dst; freed } as allocation)
+      ~(src : unit Ctypes.ptr) ~size_in_bytes stream =
     check_freed ~func:"Stream.memcpy_H_to_D" [ ("dst", freed) ];
     check "hip_memcpy_H_to_D_async"
     @@ Hip.hip_memcpy_H_to_D_async (voidp_of_memptr dst) src
          (Unsigned.Size_t.of_int size_in_bytes)
          (live_stream ~func:"Stream.memcpy_H_to_D" stream);
+    keep_alive allocation;
     keep_alive stream
 
   let memcpy_H_to_D ?host_offset ?length ?dst_offset ~dst ~src stream =
@@ -1440,13 +1459,14 @@ module Stream = struct
     @@ Hip.hip_stream_synchronize (live_stream ~func:"Stream.synchronize" stream);
     release_stream stream
 
-  let memcpy_D_to_H_unsafe ~(dst : unit Ctypes.ptr) ~src:(Deviceptr { ptr = src; freed })
-      ~size_in_bytes stream =
+  let memcpy_D_to_H_unsafe ~(dst : unit Ctypes.ptr)
+      ~src:(Deviceptr { ptr = src; freed } as allocation) ~size_in_bytes stream =
     check_freed ~func:"Stream.memcpy_D_to_H" [ ("src", freed) ];
     check "hip_memcpy_D_to_H_async"
     @@ Hip.hip_memcpy_D_to_H_async dst (voidp_of_memptr src)
          (Unsigned.Size_t.of_int size_in_bytes)
          (live_stream ~func:"Stream.memcpy_D_to_H" stream);
+    keep_alive allocation;
     keep_alive stream
 
   let memcpy_D_to_H ?host_offset ?length ?src_offset ~dst ~src stream =
@@ -1454,8 +1474,8 @@ module Stream = struct
         memcpy_D_to_H_unsafe ~dst ~src ~size_in_bytes stream)
 
   let memcpy_D_to_D ?kind ?length ?size_in_bytes ?(dst_offset = 0) ?(src_offset = 0)
-      ~dst:(Deviceptr { ptr = dst; freed = dst_freed })
-      ~src:(Deviceptr { ptr = src; freed = src_freed }) stream =
+      ~dst:(Deviceptr { ptr = dst; freed = dst_freed } as dst_allocation)
+      ~src:(Deviceptr { ptr = src; freed = src_freed } as src_allocation) stream =
     check_freed ~func:"Stream.memcpy_D_to_D" [ ("dst", dst_freed); ("src", src_freed) ];
     let size_in_bytes = get_size_in_bytes ?kind ?length ?size_in_bytes "memcpy_D_to_D_async" in
     let dst = Unsigned.UInt64.add dst (Unsigned.UInt64.of_int dst_offset) in
@@ -1464,12 +1484,14 @@ module Stream = struct
     @@ Hip.hip_memcpy_D_to_D_async (voidp_of_memptr dst) (voidp_of_memptr src)
          (Unsigned.Size_t.of_int size_in_bytes)
          (live_stream ~func:"Stream.memcpy_D_to_D" stream);
+    keep_alive dst_allocation;
+    keep_alive src_allocation;
     keep_alive stream
 
   (** Provide either both [kind] and [length], or just [size_in_bytes]. *)
   let memcpy_peer ?kind ?length ?size_in_bytes ?(dst_offset = 0) ?(src_offset = 0)
-      ~dst:(Deviceptr { ptr = dst; freed = dst_freed }) ~dst_device
-      ~src:(Deviceptr { ptr = src; freed = src_freed }) ~src_device stream =
+      ~dst:(Deviceptr { ptr = dst; freed = dst_freed } as dst_allocation) ~dst_device
+      ~src:(Deviceptr { ptr = src; freed = src_freed } as src_allocation) ~src_device stream =
     check_freed ~func:"Stream.memcpy_peer" [ ("dst", dst_freed); ("src", src_freed) ];
     let size_in_bytes = get_size_in_bytes ?kind ?length ?size_in_bytes "memcpy_peer_async" in
     let dst = Unsigned.UInt64.add dst (Unsigned.UInt64.of_int dst_offset) in
@@ -1481,30 +1503,35 @@ module Stream = struct
          (Device.get_ordinal src_device)
          (Unsigned.Size_t.of_int size_in_bytes)
          (live_stream ~func:"Stream.memcpy_peer" stream);
+    keep_alive dst_allocation;
+    keep_alive src_allocation;
     keep_alive stream
 
-  let memset_d8 ?(offset = 0) (Deviceptr { ptr; freed }) v ~length stream =
+  let memset_d8 ?(offset = 0) (Deviceptr { ptr; freed } as allocation) v ~length stream =
     check_freed ~func:"Stream.memset_d8" [ ("ptr", freed) ];
     let ptr = Unsigned.UInt64.add ptr (Unsigned.UInt64.of_int offset) in
     check "hip_memset_d8_async"
     @@ Hip.hip_memset_d8_async (voidp_of_memptr ptr) v (Unsigned.Size_t.of_int length)
          (live_stream ~func:"Stream.memset_d8" stream);
+    keep_alive allocation;
     keep_alive stream
 
-  let memset_d16 ?(offset = 0) (Deviceptr { ptr; freed }) v ~length stream =
+  let memset_d16 ?(offset = 0) (Deviceptr { ptr; freed } as allocation) v ~length stream =
     check_freed ~func:"Stream.memset_d16" [ ("ptr", freed) ];
     let ptr = Unsigned.UInt64.add ptr (Unsigned.UInt64.of_int offset) in
     check "hip_memset_d16_async"
     @@ Hip.hip_memset_d16_async (voidp_of_memptr ptr) v (Unsigned.Size_t.of_int length)
          (live_stream ~func:"Stream.memset_d16" stream);
+    keep_alive allocation;
     keep_alive stream
 
-  let memset_d32 ?(offset = 0) (Deviceptr { ptr; freed }) v ~length stream =
+  let memset_d32 ?(offset = 0) (Deviceptr { ptr; freed } as allocation) v ~length stream =
     check_freed ~func:"Stream.memset_d32" [ ("ptr", freed) ];
     let ptr = Unsigned.UInt64.add ptr (Unsigned.UInt64.of_int offset) in
     check "hip_memset_d32_async"
     @@ Hip.hip_memset_d32_async (voidp_of_memptr ptr) v (Unsigned.Size_t.of_int length)
          (live_stream ~func:"Stream.memset_d32" stream);
+    keep_alive allocation;
     keep_alive stream
 end
 

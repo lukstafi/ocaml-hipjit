@@ -189,6 +189,10 @@ compile), then with the SDK directory moved away (must start; hiprtc raises `Lib
 - `test/test_dropped_bigarray` (GPU): each host copy, on the last use of its bigarray and with a
   collection at every allocation, keeps the bigarray until the HIP call has returned. OCaml 5.0 to
   5.2 lack `Gc.Memprof`: there it only runs the copies.
+- `test/test_dropped_pointer` (GPU): the same for the device pointer of each operation that takes
+  one (a new such operation goes on its list), and a global's pointer retains its module. Its
+  pointers are to a global of a module that the test keeps, so a failing case touches no freed
+  memory. `test/support` holds what the two tests share.
 - `test/std_streams` (GPU: the `fclose` needs `hipInit`): installs a `fopencookie` C stderr,
   initializes HIP, restores glibc's stream; an extra output line means the runtime closed the
   program's stream at exit.
