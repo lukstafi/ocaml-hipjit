@@ -1698,7 +1698,7 @@ module Graph = struct
         (* No capture ended: the stream has none, joined another stream's, or began it on another
            thread. *)
         ());
-    (* The calls that made the stream usable after an invalidated capture. *)
+    (* The calls that made the stream usable after an invalidated or unjoined capture. *)
     let report_repair () =
       List.iter (fun (message, status) -> quietly (check message) status) (List.tl calls)
     in

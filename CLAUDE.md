@@ -77,9 +77,11 @@ Bindings to AMD HIP (`amdhip64`) and hiprtc, deliberately mirroring
   `hip_ffi/end_capture_stubs.c` makes all the calls under the runtime lock, so that no finalizer or
   thread of the domain can reach the empty capture. (Every other HIP call releases the lock.) A
   binding of a function that registers a host callback would need its no-deadlock argument checked.
-- After `hipErrorStreamCaptureUnjoined` the stream stays marked as capturing, so that a new capture is
-  refused too, until e.g. a refused `hipStreamSynchronize` marks it as invalidated; the binding does
-  not handle this.
+- After `hipErrorStreamCaptureUnjoined` the stream stays marked as capturing, so that the empty
+  capture is refused too, until a refused `hipStreamQuery` marks it as invalidated. The same stub
+  makes that call first. `hipStreamSynchronize` marks it too, but would wait, under the runtime lock,
+  on a HIP that does not refuse it. Until the repair, `hipMallocAsync` and `hipFreeAsync` on the
+  stream crash (the capture's graph is gone), so it must come before the held releases.
 - `hipFreeAsync` takes the NULL stream as the current device's, whatever the memory's device is, so
   `Stream.free_on_default_stream` (explicit frees and finalizers) makes current the device that
   `hipPointerGetAttribute` names: the one `hipFreeAsync` itself uses to find the memory's pool.
@@ -196,7 +198,7 @@ compile), then with the SDK directory moved away (must start; hiprtc raises `Lib
   raises after each constructor's driver call. A new constructor goes on its list.
 - `test/test_capture_releases` (GPU): the clean-up calls HIP receives for values collected during a
   graph capture, in each mode and for each way a capture ends. A new finalized type goes on its list.
-  Also that the streams of an invalidated capture are usable afterwards.
+  Also that the streams of an invalidated or unjoined capture are usable afterwards.
 - `test/test_primary_ctx_reset` (GPU): values of every kind survive `Device.primary_ctx_reset` and
   the last `Device.primary_ctx_release`, and their clean-ups reach HIP and spare newer memory: by
   finalizers, except for the delimited event and the stream, which are released explicitly. If it

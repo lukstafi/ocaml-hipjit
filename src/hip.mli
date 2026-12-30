@@ -873,13 +873,14 @@ module Graph : sig
 
   val end_capture : Stream.t -> t
   (** Ends the capture begun by {!begin_capture} and returns the captured graph. Raises
-      [Hip_error] if the capture was invalidated. The graph value is finalized using
-      [hipGraphDestroy]; it can also be released eagerly with {!destroy}.
+      [Hip_error] if the capture was invalidated, or if another stream has captured work that no
+      event joins back to this stream ([HIP_ERROR_STREAM_CAPTURE_UNJOINED]). The graph value is
+      finalized using [hipGraphDestroy]; it can also be released eagerly with {!destroy}.
 
       A capture that must end on the thread that began it goes on when another thread's call raises.
-      An invalidated capture ends, and its stream can be used, or captured again, once this has
-      raised; so can the streams that joined the capture. HIP itself would go on refusing work on
-      them, including the stream-ordered frees of their allocations. To prevent that, this begins
+      An invalidated or unjoined capture ends, and its stream can be used, or captured again, once
+      this has raised; so can the other streams of the capture. HIP itself would go on refusing work
+      on them, including the stream-ordered frees of their allocations. To prevent that, this begins
       and ends an empty capture on the stream, in one step for finalizers and for the other threads
       of the domain. What remains for the caller to prevent:
       - Another domain must not use the stream during this call, and no HIP call on it may still be
@@ -888,11 +889,9 @@ module Graph : sig
         stream then goes on refusing work, until {!begin_capture} and this function make an empty
         capture that ends well.
 
-      A capture that ends with [HIP_ERROR_STREAM_CAPTURE_UNJOINED] leaves its streams refusing work
-      on ROCm 7.1.
-
-      {!hip_call_hook} hears of the calls for the empty capture after that of the refusal. What it
-      raises for them is suppressed: this raises the refusal, or what the hook raised for it.
+      {!hip_call_hook} hears of the calls for the empty capture after that of the refusal; after an
+      unjoined capture they start with a [hipStreamQuery], which HIP refuses. What the hook raises
+      for them is suppressed: this raises the refusal, or what the hook raised for it.
 
       If {!hip_call_hook} raises after the driver ended the capture, the graph is destroyed and the
       stream is no longer capturing: it can be used, or captured again. *)

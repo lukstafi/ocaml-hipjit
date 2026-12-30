@@ -39,29 +39,29 @@ module Functions = Bindings.Functions (Hipjit_loader.Foreign (struct
 end))
 
 external end_capture_stub :
-  nativeint * nativeint * nativeint -> nativeint -> nativeint -> nativeint -> int
+  nativeint * nativeint * nativeint * nativeint -> nativeint -> nativeint -> nativeint -> int
   = "hipjit_hip_end_capture"
 
-(* [hipStreamEndCapture], followed by an empty capture if the capture was invalidated: see
-   end_capture_stubs.c. Returns the calls made with their statuses, in order. *)
+(* [hipStreamEndCapture], followed by an empty capture if the capture was invalidated or unjoined:
+   see end_capture_stubs.c. Returns the calls made with their statuses, in order. *)
 let end_capture stream graph =
   let open Ctypes in
   let address p = raw_address_of_ptr (to_voidp p) in
   let symbol = Hipjit_loader.symbol_address library in
   let functions =
-    (symbol "hipStreamEndCapture", symbol "hipStreamBeginCapture", symbol "hipGraphDestroy")
+    ( symbol "hipStreamEndCapture",
+      symbol "hipStreamBeginCapture",
+      symbol "hipGraphDestroy",
+      symbol "hipStreamQuery" )
   in
-  let statuses = CArray.make Types.hip_result 4 in
+  let statuses = CArray.make Types.hip_result 5 in
   let made =
     end_capture_stub functions (address stream) (address graph) (address (CArray.start statuses))
   in
+  let unjoined = CArray.get statuses 0 = Bindings_types.HIP_ERROR_STREAM_CAPTURE_UNJOINED in
   let messages =
-    [
-      "hip_stream_end_capture";
-      "hip_stream_begin_capture";
-      "hip_stream_end_capture";
-      "hip_graph_destroy";
-    ]
+    ("hip_stream_end_capture" :: (if unjoined then [ "hip_stream_query" ] else []))
+    @ [ "hip_stream_begin_capture"; "hip_stream_end_capture"; "hip_graph_destroy" ]
   in
   List.filteri (fun i _ -> i < made) messages
   |> List.mapi (fun i message -> (message, CArray.get statuses i))
