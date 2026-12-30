@@ -51,8 +51,6 @@ hipError_t hipMallocAsync(void **ptr, size_t size, hipStream_t stream) {
   return allocate(ptr, size);
 }
 
-hipError_t hipFree(void *ptr) { return hipSuccess; }
-
 hipError_t hipPointerGetAttribute(void *data, hipPointer_attribute attribute, hipDeviceptr_t ptr) {
   /* As HIP does: memory of no bytes has no device. */
   if (ptr == NULL || attribute != HIP_POINTER_ATTRIBUTE_DEVICE_ORDINAL) return hipErrorInvalidValue;
