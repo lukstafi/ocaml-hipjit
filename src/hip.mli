@@ -72,6 +72,8 @@ val error_string : result -> string
 val hip_call_hook : (message:string -> status:result -> unit) option ref
 (** When set, the callback is invoked after every HIP call with the function name (converted to
     snake case) and its status, before errors are raised as exceptions. Useful for logging.
+    [hipGetStreamDeviceId], which returns no status, is reported as a success. The calls behind
+    {!error_name} and {!error_string} are not reported, so that the hook can use these functions.
 
     The hook can raise. If it does so after the driver created something, the constructor attempts
     to release the new resource immediately and propagates the hook's exception, even if the release

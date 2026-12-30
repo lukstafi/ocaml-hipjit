@@ -64,7 +64,6 @@ let operations device =
     ("Stream.synchronize", Stream.synchronize);
   ]
 
-(* [hipGetStreamDeviceId] returns no status, so the hook does not see it. *)
 let run stream (name, operation) =
   let calls = ref [] in
   let outcome =
@@ -79,6 +78,20 @@ let run stream (name, operation) =
   let passed = outcome = "raised" && !calls = [] in
   if passed then Printf.printf "%s: PASS\n%!" name
   else Printf.printf "%s: FAIL (%s after [%s])\n%!" name outcome (String.concat "; " !calls);
+  passed
+
+(* [hipGetStreamDeviceId] returns no status, so its report, which [run] relies on, has a check of
+   its own. The hook also shows that it can call [error_name] without running itself again. *)
+let get_device_id_is_reported () =
+  let stream = Stream.create () in
+  let reported = ref "nothing" in
+  with_hook
+    (fun ~message ~status ->
+      let status = error_name status in
+      if message = "hip_get_stream_device_id" then reported := status)
+    (fun () -> ignore (Stream.get_device_id stream));
+  let passed = !reported = "hipSuccess" in
+  Printf.printf "Hook hears of Stream.get_device_id: %s\n%!" (if passed then "PASS" else "FAIL");
   passed
 
 let[@inline never] drop_allocation stream = ignore (Stream.mem_alloc stream ~size_in_bytes)
@@ -120,6 +133,7 @@ let () =
   let ctx = Context.get_primary device in
   Context.set_current ctx;
   let null_stream_usable = destroy_null_stream () in
+  let reported = get_device_id_is_reported () in
   if not (Device.get_attributes device).memory_pools_supported then
     print_endline "Skipped the rest: the device does not support memory pools"
   else (
@@ -136,4 +150,4 @@ let () =
     Delimited_event.wait stream released;
     print_endline "Delimited_event.wait on a released event: PASS";
     ignore (Sys.opaque_identity ctx));
-  if not null_stream_usable then exit 1
+  if not (null_stream_usable && reported) then exit 1

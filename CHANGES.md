@@ -4,6 +4,10 @@
 
 ### Fixed
 
+- `Stream.get_device_id` reports its HIP call to `hip_call_hook`, as a success,
+  since the call returns no status. The hook's documentation now says that the calls behind
+  `error_name` and `error_string` are not reported (#27).
+
 - What the garbage collector finalizes during a graph capture is released when the last open capture
   ends. HIP refused such a release, which leaked the resource and could make `Graph.end_capture` fail
   with `HIP_ERROR_STREAM_CAPTURE_INVALIDATED`; memory allocated on `Stream.no_stream` crashed

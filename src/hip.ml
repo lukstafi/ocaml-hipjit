@@ -20,8 +20,12 @@ let hip_error_printer = function
 
 let () = Printexc.register_printer hip_error_printer
 let is_success = function HIP_SUCCESS -> true | _ -> false
+
+(* The hook does not hear of these two: it can call them on the status it is given, and would then
+   run itself without end. *)
 let error_name status = Hip.hip_get_error_name status
 let error_string status = Hip.hip_get_error_string status
+
 let hip_call_hook : (message:string -> status:result -> unit) option ref = ref None
 
 let check message status =
@@ -1411,6 +1415,8 @@ module Stream = struct
 
   let get_device_id stream =
     let id = Hip.hip_get_stream_device_id (live_stream ~func:"Stream.get_device_id" stream) in
+    (* The call returns no status. *)
+    check "hip_get_stream_device_id" HIP_SUCCESS;
     keep_alive stream;
     id
 
