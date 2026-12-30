@@ -94,9 +94,11 @@ let free_on_own_device memory ~freed =
   else
     let made = free_on_own_device_stub args in
     if made < 0 then ignore (Atomic.exchange freed false : bool);
-    [
-      "hip_pointer_get_attribute"; "hip_get_device"; "hip_set_device"; "hip_free_async";
-      "hip_set_device";
-    ]
+    (if is_null memory then [ "hip_free_async" ]
+     else
+       [
+         "hip_pointer_get_attribute"; "hip_get_device"; "hip_set_device"; "hip_free_async";
+         "hip_set_device";
+       ])
     |> List.filteri (fun i _ -> i < abs made)
     |> List.mapi (fun i message -> (message, CArray.get statuses i))

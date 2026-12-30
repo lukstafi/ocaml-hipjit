@@ -20,7 +20,10 @@ typedef hipError_t (*free_async_fn)(void *, hipStream_t);
 
 /* The arguments are a tuple of addresses: the functions in the order of the typedefs, the memory,
    and five hipError_t to fill. Returns the number of calls made (attribute query, device query,
-   switch, free, switch back), negated if the memory is not freed. */
+   switch, free, switch back), negated if the memory is not freed.
+
+   NULL is an allocation of no bytes. HIP accepts its free, but it has no device to ask for: the
+   free is then the only call. */
 value hipjit_hip_free_on_own_device(value v_args) {
   pointer_get_attribute_fn pointer_get_attribute =
       (pointer_get_attribute_fn)Nativeint_val(Field(v_args, 0));
@@ -33,6 +36,11 @@ value hipjit_hip_free_on_own_device(value v_args) {
 
   caml_enter_blocking_section_no_pending();
   made = 1;
+  if (memory == NULL) {
+    statuses[0] = free_async(NULL, NULL);
+    freed = statuses[0] == hipSuccess;
+    goto done;
+  }
   statuses[0] = pointer_get_attribute(&own, HIP_POINTER_ATTRIBUTE_DEVICE_ORDINAL, memory);
   if (statuses[0] != hipSuccess) goto done;
   made = 2;

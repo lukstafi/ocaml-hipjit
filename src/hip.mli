@@ -644,7 +644,9 @@ module Stream : sig
       makes it current for the free, and then makes the previous device current again, also when HIP
       refuses the free. If HIP refuses a call before the free, the memory is not freed and the error
       is raised. {!hip_call_hook} hears of all the calls, and if it raises, the first exception is
-      raised after the last call is reported.
+      raised after the last call is reported. An exception from elsewhere, such as a finalizer that
+      runs during the free, never leaves the wrong device current, and never leaves a pointer marked
+      as freed that HIP did not free.
 
       Once the driver has destroyed the stream, this frees by the rule of the allocation's
       finalizer (see {!mem_alloc}): with [hipFree], or not at all if {!destroy} could not
