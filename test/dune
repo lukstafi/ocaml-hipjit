@@ -207,3 +207,14 @@
   (pipe-stdout
    (run %{test})
    (run ./filter_output.exe))))
+
+(test
+ (name test_unfinished_events)
+ (modules test_unfinished_events)
+ (enabled_if
+  (<> %{env:HIPJIT_NO_GPU=false} true))
+ (libraries hip hiprtc)
+ (action
+  (pipe-stdout
+   (run %{test})
+   (run ./filter_output.exe))))

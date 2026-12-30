@@ -1280,7 +1280,7 @@ module Stream = struct
         (fun (tot, unr, unf) e ->
           ( tot + 1,
             (if not e.is_released then unr + 1 else unr),
-            if (not e.is_released) && query_event e.event then unf + 1 else unf ))
+            if (not e.is_released) && not (query_event e.event) then unf + 1 else unf ))
         (0, 0, 0) stream.owned_events
     in
     keep_alive stream;

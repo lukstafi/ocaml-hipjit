@@ -4,6 +4,11 @@
 
 ### Fixed
 
+- The third count of `Stream.total_unreleased_unfinished_delimited_events` is of the events whose work
+  is still pending. It used to be of the unreleased events whose work had finished. The documentation
+  of `hip_call_hook` now says that a query answered with `HIP_ERROR_NOT_READY` is reported as a
+  success (#34).
+
 - The host copies `memcpy_H_to_D` and `memcpy_D_to_H` of `Deviceptr` and `Stream` keep the bigarray
   alive until the HIP call returns. On its last use, a collection before the call could free the host
   memory, and a copy to the host then wrote into it. The documentation of the `Stream` copies now says
