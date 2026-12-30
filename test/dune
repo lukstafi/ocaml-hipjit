@@ -164,34 +164,6 @@
    (run %{test})
    (run ./filter_output.exe))))
 
-; Linux only: OCaml's linker on Windows, flexlink, has no --wrap.
-
-(test
- (name test_event_release)
- (modules test_event_release)
- (build_if
-  (= %{system} linux))
- (enabled_if
-  (<> %{env:HIPJIT_NO_GPU=false} true))
- (foreign_stubs
-  (language c)
-  (names count_event_destroys)
-  (flags
-   :standard
-   -D__HIP_PLATFORM_AMD__
-   -I
-   %{env:HIP_PATH=/opt/rocm}/include))
- (link_flags
-  (-ccopt
-   -Wl,-u,hipjit_dl_sym
-   -ccopt
-   -Wl,--wrap=hipjit_dl_sym))
- (libraries hip test_support)
- (action
-  (pipe-stdout
-   (run %{test})
-   (run ./filter_output.exe))))
-
 (test
  (name test_constructor_rollback)
  (modules test_constructor_rollback)

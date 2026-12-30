@@ -71,13 +71,11 @@ Bindings to AMD HIP (`amdhip64`) and hiprtc, deliberately mirroring
   exception can come at any call, not only at an allocation, so this bookkeeping is made to be
   repeated: do not count what has to balance. Check the status after
   the hold, not in it, so that a hook which destroys the stream has HIP do it at once.
-  `hold_event` does the same for a delimited event, which its stream's destruction releases. Its
-  calls and its release are one word, `state`, and every step that can destroy it, with HIP's answer,
-  is one C stub (`hip_ffi/move_event_stubs.c`): OCaml code there could be interrupted between the
-  steps, or just before them. If a gap turns up all the same, drop the hold, do not extend it (scope
-  decision on #56). Between
-  HIP's answer to a constructor and its `own_created`, add no allocation: a finalizer that raises
-  there loses the resource.
+  Left out: a delimited event has no such hold, so a release during a call on it, also by the
+  destruction of its stream, still gives HIP a destroyed event (`hip.mli` warns of it). A use count
+  and a retry after HIP refuses were tried for #56 and taken out again: each review found another way
+  to lose the event or to destroy it early. Between HIP's answer to a constructor and its
+  `own_created`, add no allocation: a finalizer that raises there loses the resource.
 - A finalizer's release goes through `finalize`. While `open_captures` is not zero, it attaches
   itself to the value again with `Gc.finalise` and leaves it to a later collection: HIP refuses most
   releases during a graph capture, and ROCm 7.1 refuses `hipFreeAsync` whichever thread captures in
@@ -232,10 +230,6 @@ compile), then with the SDK directory moved away (must start; hiprtc raises `Lib
   stream goes on its list. It sees calls through `hip_call_hook`, so a call that returns no status
   must be reported as `check "<name>" HIP_SUCCESS` (only `error_name`/`error_string` are exempt: the
   hook can call them).
-- `test/test_event_release` (GPU): HIP destroys a delimited event exactly once when a finalizer raises
-  at any allocation of the call that releases it, or HIP refuses once, also if the release comes
-  during another call on the event. The hook may miss a destruction, so the test counts them in place
-  of `hipEventDestroy`, which it substitutes in the loader's lookup (`ld --wrap`, so Linux only).
 - `test/test_unfinished_events` (GPU): the event counts of a stream while a kernel runs and after it
   ends. More events are pending than finished, so that counting the finished ones shows.
 - `test/test_constructor_rollback` (GPU): the release calls HIP receives, in order, when the hook
