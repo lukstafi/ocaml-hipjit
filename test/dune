@@ -114,7 +114,7 @@
  (modules test_refused_free)
  (enabled_if
   (<> %{env:HIPJIT_NO_GPU=false} true))
- (libraries hip)
+ (libraries hip hip_ffi ctypes)
  (action
   (pipe-stdout
    (run %{test})
