@@ -218,6 +218,7 @@ let () =
       Graph.begin_capture other;
       collect_during_capture ();
       end_capture stream;
+      collect ();
       require "released before the second capture ended" (!calls = []);
       end_capture other);
   let stream = new_stream () in
