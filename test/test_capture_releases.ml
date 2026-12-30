@@ -1,5 +1,6 @@
-(* What the collector finalizes while a graph is captured is released by a later collection, once the
-   last open capture has ended, whichever way it ends, and that capture is none the worse for it. *)
+(* What the collector finalizes while a graph is captured is released by a later collection, once
+   the last open capture has ended, whichever way it ends, and that capture is none the worse for
+   it. *)
 open Hip
 
 (* The clean-up calls that HIP accepted or refused since this was last cleared, latest first. *)

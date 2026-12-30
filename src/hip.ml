@@ -69,8 +69,8 @@ let retire_captures count =
    During a capture HIP refuses to unload a module, free memory or synchronize a stream, which can
    also invalidate the capture. So while any capture is open, of every mode and thread, this leaves
    the value to a later collection, unless it is [exempt]: whichever thread is capturing on the
-   device, in whichever mode, ROCm 7.1 refuses [hipFreeAsync] on another stream, crashes in it on the
-   default stream, and records it into the graph on the capturing stream.
+   device, in whichever mode, ROCm 7.1 refuses [hipFreeAsync] on another stream, crashes in it on
+   the default stream, and records it into the graph on the capturing stream.
 
    It does not queue the release: another finalizer can have made the value reachable again, and the
    program can then use it as before. And since the release runs in a finalizer, no other finalizer
