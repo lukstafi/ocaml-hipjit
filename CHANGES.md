@@ -7,7 +7,8 @@
 - `Stream.destroy` destroys the stream also when a finalizer of the program raises during it. The
   exception could keep HIP from ever destroying the stream: if it was capturing, its capture stayed
   open, and HIP then refused allocations and frees. Or it could leave that capture counted as open,
-  so that finalizers released nothing for the rest of the process (#57).
+  so that finalizers released nothing for the rest of the process. This is fixed for native code
+  only: bytecode can run a finalizer at any function call (#57).
 
 - HIP no longer receives the handle of a stream that a finalizer destroyed during the operation. An
   operation checked its stream first and allocated the arguments of the HIP call after that, where

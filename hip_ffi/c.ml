@@ -92,7 +92,7 @@ let end_capture stream graph ~ended =
   List.filteri (fun i _ -> i < abs made) messages
   |> List.mapi (fun i message -> (message, CArray.get statuses i))
 
-external destroy_stream_stub : nativeint * nativeint * nativeint -> unit
+external destroy_stream_stub : nativeint * nativeint * nativeint -> bool
   = "hipjit_hip_destroy_stream"
 
 type stream_destruction = {
@@ -112,8 +112,12 @@ let prepare_stream_destruction stream =
   { stream; status; args }
 
 (* [hipStreamDestroy]: see destroy_stream_stubs.c. Allocates nothing, so no finalizer can raise
-   before the call or right after it. HIP's answer is in [status]. *)
-let destroy_stream destruction = destroy_stream_stub destruction.args
+   before the call or right after it. Returns whether HIP destroyed the stream; its answer is in
+   [status], and reading that allocates. *)
+let destroy_stream destruction =
+  let destroyed = destroy_stream_stub destruction.args in
+  ignore (Sys.opaque_identity destruction);
+  destroyed
 
 external free_on_own_device_stub :
   nativeint * nativeint * nativeint * nativeint * nativeint * nativeint -> int

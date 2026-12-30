@@ -598,7 +598,10 @@ module Stream : sig
       before the first step: then the stream is as it was. Otherwise the exception can cost the
       step that it interrupts: a synchronization then counts as failed, an event is perhaps never
       released, and {!hip_call_hook} perhaps does not hear of the call. If a step fails as well, a
-      direct call raises either exception.
+      direct call raises either exception. This holds for native code. In bytecode, where OCaml can
+      run a finalizer at any function call, the exception can still keep HIP from ever destroying
+      the stream, or leave its capture counted as open, so that finalizers release nothing for the
+      rest of the process.
 
       A direct call re-raises the first exception after cleanup, including [Hip_error] from
       synchronization or {!hip_call_hook}. The finalizer suppresses all exceptions.

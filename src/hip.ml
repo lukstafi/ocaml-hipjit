@@ -627,11 +627,13 @@ end = struct
       match gate.destruction with
       | None -> ()
       | Some destruction ->
-          Hip_ffi.C.destroy_stream destruction;
+          let destroyed = Hip_ffi.C.destroy_stream destruction in
           (* Also after a refusal: nobody can end the capture of a stream that is marked
              destroyed. *)
           retire_captures (Atomic.exchange gate.captures 0);
-          check "hip_stream_destroy" Ctypes.(!@(destruction.status))
+          (* Without an allocation after a success, so that the hook always hears of it. *)
+          check "hip_stream_destroy"
+            (if destroyed then HIP_SUCCESS else Ctypes.(!@(destruction.status)))
 
   (* [leave] is called by name: a call of an unknown function can be a point where OCaml runs
      finalizers, even though nothing allocates. *)

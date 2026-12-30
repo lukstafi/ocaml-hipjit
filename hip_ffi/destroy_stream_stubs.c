@@ -14,7 +14,7 @@
 typedef hipError_t (*stream_destroy_fn)(hipStream_t);
 
 /* The arguments are a tuple of addresses: the function, a hipStream_t to read and a hipError_t to
-   fill. */
+   fill. Returns whether HIP destroyed the stream. */
 value hipjit_hip_destroy_stream(value v_args) {
   stream_destroy_fn stream_destroy = (stream_destroy_fn)Nativeint_val(Field(v_args, 0));
   hipStream_t stream = *(hipStream_t *)Nativeint_val(Field(v_args, 1));
@@ -25,5 +25,5 @@ value hipjit_hip_destroy_stream(value v_args) {
   result = stream_destroy(stream);
   caml_leave_blocking_section();
   *status = result;
-  return Val_unit;
+  return Val_bool(result == hipSuccess);
 }
