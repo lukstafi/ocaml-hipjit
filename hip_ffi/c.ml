@@ -92,6 +92,33 @@ let end_capture stream graph ~ended =
   List.filteri (fun i _ -> i < abs made) messages
   |> List.mapi (fun i message -> (message, CArray.get statuses i))
 
+external destroy_stream_stub : nativeint * nativeint * nativeint -> bool
+  = "hipjit_hip_destroy_stream"
+
+type stream_destruction = {
+  stream : Bindings_types.hip_stream Ctypes.ptr; (* [args] has only the addresses of these two. *)
+  status : Bindings_types.hip_result Ctypes.ptr;
+  args : nativeint * nativeint * nativeint;
+}
+
+(* Makes all that [destroy_stream] needs, for the stream that the pointer will hold by then. *)
+let prepare_stream_destruction stream =
+  let open Ctypes in
+  let status = allocate Types.hip_result Bindings_types.HIP_SUCCESS in
+  let address p = raw_address_of_ptr (to_voidp p) in
+  let args =
+    (Hipjit_loader.symbol_address library "hipStreamDestroy", address stream, address status)
+  in
+  { stream; status; args }
+
+(* [hipStreamDestroy]: see destroy_stream_stubs.c. Allocates nothing, so no finalizer can raise
+   before the call or right after it. Returns whether HIP destroyed the stream; its answer is in
+   [status], and reading that allocates. *)
+let destroy_stream destruction =
+  let destroyed = destroy_stream_stub destruction.args in
+  ignore (Sys.opaque_identity destruction);
+  destroyed
+
 external free_on_own_device_stub :
   nativeint * nativeint * nativeint * nativeint * nativeint * nativeint -> int
   = "hipjit_hip_free_on_own_device"
