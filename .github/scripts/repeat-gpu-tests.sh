@@ -10,13 +10,16 @@
 #
 # Fails when any run fails, differs from its golden, takes over 300 s, or leaves no verdict.
 #
-# Refuses, before it runs a test, what it would not repeat as dune does:
+# Refuses, before it runs a test:
 # - any system but Linux;
-# - in test/dune, a word after a parenthesis that is not in `known` below (`tests`, `deps`,
-#   `setenv`, ...), a string, or a `run` with arguments;
-# - a golden that belongs to no test found;
-# - a word other than `library`, `name` and `libraries` in a dune file below test/.
-# It reads dune files only: a cram test would go unnoticed.
+# - a stanza of test/dune that does not have, in full, one of the forms below: an executable, a
+#   `test`, the rule that makes <name>.actual from <name>.exe, and the rule that compares
+#   <name>.expected with it. Spacing and `;` comments are free; strings and block comments are not;
+# - anything but such a `library` in a dune file below test/;
+# - a golden that belongs to no test found.
+#
+# Does not check that an executable has both its rules, nor look for tests outside dune files (cram
+# tests): that `dune runtest` runs a test at all is not this script's to say.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 
@@ -27,38 +30,49 @@ runs=${1:-20} jobs=${2:-4}
 [[ $# -le 2 && $runs =~ ^[1-9][0-9]*$ && $jobs =~ ^[1-9][0-9]*$ ]] ||
   refuse "usage: repeat-gpu-tests.sh [RUNS] [JOBS], both at least 1"
 
-known=' executable test name modules enabled_if <> libraries foreign_stubs language names'
-known+=' rule alias action with-stdout-to pipe-stdout run diff '
+# The forms of a stanza, as whole-line patterns over the text that `stanzas` prints. The
+# back-references keep a rule from pairing one test with the executable or golden of another.
+id='([a-z0-9_]+)'
+no_gpu=' \(enabled_if \(<> %\{env:HIPJIT_NO_GPU=false\} true\)\)'
+libraries='( \(libraries [^()]*\))?'
+filter=' \(run \./filter_output\.exe\)'
+library="\(library \(name $id\)$libraries\)"
+executable="\(executable \(name $id\) \(modules \1\)($no_gpu)?"
+executable+="( \(foreign_stubs \(language c\) \(names [^()]*\)\))?$libraries\)"
+test="\(test \(name $id\) \(modules \1\)$no_gpu$libraries"
+test+=" \(action \(pipe-stdout \(run %\{test\}\)$filter\)\)\)"
+output="\(rule$no_gpu \(action \(with-stdout-to $id\.actual"
+output+=" \(pipe-stdout \(run \./\1\.exe\)$filter\)\)\)\)"
+compare="\(rule \(alias runtest\)$no_gpu \(action \(diff $id\.expected \1\.actual\)\)\)"
 
-# The stanzas of a dune file on one line, once each word after a parenthesis is one of those given.
-read_dune() {
-  local word stanzas
-  ! grep -q '"\|#|' "$1" || refuse "$1 has a string or a block comment"
-  stanzas=$(sed 's/;.*//' "$1" | tr -s '\n ' ' ' | sed 's/( /(/g')
-  for word in $(grep -o '([^ ()]*' <<<"$stanzas" | tr -d '(' | sort -u); do
-    [[ $2 == *" $word "* ]] || refuse "$1 has ($word ...)"
-  done
-  echo "$stanzas"
+# The stanzas of dune file $1, one a line, with one space before each `(` and none by a `)`. All of
+# its text is in some line, and each line must have one of the forms that follow, in full.
+stanzas() {
+  local file=$1 text form unknown
+  shift
+  ! grep -q '"\|#|' "$file" || refuse "$file has a string or a block comment"
+  text=$(sed 's/;.*//' "$file" | tr -s '[:space:]' ' ' |
+    sed 's/ *) */)/g; s/ *( */ (/g; s/ (\(library\|executable\|test\|rule\) /\n&/g' |
+    sed 's/^ *//; /^$/d')
+  unknown=$text
+  for form in "$@"; do unknown=$(grep -vxE -- "$form" <<<"$unknown") || true; done
+  [ -z "$unknown" ] || refuse "$file has a stanza of a form not known here: $unknown"
+  echo "$text"
 }
 
-stanzas=$(read_dune test/dune "$known")
-mapfile -t names < <(grep -oP '\(name \K[^ ()]+(?=\))' <<<"$stanzas")
-[ "${#names[@]}" = "$(grep -oE '\((executable|test) ' <<<"$stanzas" | wc -l)" ] ||
-  refuse "test/dune has an executable or a test without a plain name"
-tests=() targets=() runnable='(run %{test})'
+known=$(stanzas test/dune "$executable" "$test" "$output" "$compare")
+mapfile -t names < <(sed -nE 's/^\((executable|test) \(name ([^()]*)\).*/\2/p' <<<"$known")
+tests=() targets=()
 for name in "${names[@]}"; do
   [ "$name" = filter_output ] || tests+=("$name")
-  targets+=("test/$name.exe") runnable+="(run ./$name.exe)"
+  targets+=("test/$name.exe")
 done
-while read -r run; do
-  [[ $runnable == *"$run"* ]] || refuse "test/dune has $run"
-done < <(grep -o '(run [^()]*)' <<<"$stanzas")
 for golden in test/*.expected; do
   [[ " ${tests[*]} " == *" $(basename "$golden" .expected) "* ]] ||
     refuse "$golden belongs to no test"
 done
 while read -r dune; do
-  read_dune "$dune" ' library name libraries ' >/dev/null
+  stanzas "$dune" "$library" >/dev/null
 done < <(find test -mindepth 2 -name dune)
 
 # By name, so that a test dune leaves out (HIPJIT_NO_GPU=true) is an error, not an old executable.
