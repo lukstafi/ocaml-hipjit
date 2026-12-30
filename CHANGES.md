@@ -4,6 +4,11 @@
 
 ### Fixed
 
+- A stream can be used, or captured again, after `Graph.end_capture` raises
+  `HIP_ERROR_STREAM_CAPTURE_UNJOINED`, and so can the other streams of the capture. HIP refused work
+  on them, and stream-ordered allocations on every other stream of the device. A stream-ordered
+  allocation or free on the stream itself crashed the process, also when a finalizer made it (#48).
+
 - `Stream.mem_free Stream.no_stream` frees on the default stream of the device that the memory
   belongs to, and leaves the current device as it was. It used the current device's default stream:
   if that was another device, the memory could be reused while its own device still wrote to it. The

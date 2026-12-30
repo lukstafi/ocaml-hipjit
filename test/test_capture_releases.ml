@@ -139,7 +139,7 @@ let () =
   Context.set_current ctx;
   let attributes = Device.get_attributes device in
   let code =
-    Hiprtc.compile_to_code ~hip_src:{|extern "C" __global__ void probe() {}|} ~name:"probe.hip"
+    Hiprtc.compile_to_code ~hip_src:Test_support.spin_source ~name:"spin.hip"
       ~options:[ "--offload-arch=" ^ attributes.gcn_arch_name ]
       ~with_debug:false
   in
@@ -302,8 +302,8 @@ let () =
       refused "hipErrorStreamCaptureUnsupported" (fun () -> Deviceptr.mem_free explicit);
       refused "hipErrorStreamCaptureInvalidated" (fun () -> Graph.end_capture stream));
   Deviceptr.mem_free explicit;
-  (* The stream, and one that joined its capture, take work and captures again, and what was held
-     during the capture is freed on them. *)
+  (* The stream and the others of its capture take work and captures again, and what was held during
+     the capture is freed on them. *)
   let usable name stream =
     let attempt what f =
       try f ()
@@ -338,10 +338,59 @@ let () =
           usable "joined stream" joined;
           calls := released))
     Graph.[ GLOBAL; THREAD_LOCAL; RELAXED ];
+  let target = Deviceptr.mem_alloc ~size_in_bytes in
+  let read = Bigarray.(Array1.create int8_unsigned c_layout 1) in
+  let write value stream =
+    Stream.memset_d8 target (Unsigned.UChar.of_int value) ~length:1 stream
+  in
+  let spin = Module.get_function (Module.load_data code) ~name:"spin" in
   let invalidate stream =
     Graph.begin_capture ~mode:RELAXED stream;
     refused "hipErrorStreamCaptureUnsupported" (fun () -> Stream.synchronize stream)
   in
+  (* The work of [forked] in the capture is not joined back to [stream]. *)
+  let unjoin ?(mode = Graph.RELAXED) ?(forked = new_stream ()) stream =
+    let fork = Event.create () in
+    Graph.begin_capture ~mode stream;
+    write 1 stream;
+    Event.record fork stream;
+    Event.wait forked fork;
+    write 2 forked;
+    write 3 stream
+  in
+  let end_unjoined stream =
+    refused "hipErrorStreamCaptureUnjoined" (fun () -> Graph.end_capture stream)
+  in
+  List.iter
+    (fun mode ->
+      let stream = new_stream () and forked = new_stream () and other = new_stream () in
+      case
+        (Sexplib0.Sexp.to_string (Graph.sexp_of_capture_mode mode)
+        ^ ", streams of an unjoined capture")
+        (both @ pool_memory stream @ pool_memory forked @ pool_memory other)
+        (fun () ->
+          unjoin ~mode ~forked stream;
+          collect_during_capture ();
+          end_unjoined stream;
+          let released = !calls in
+          usable "stream" stream;
+          usable "forked stream" forked;
+          usable "stream outside the capture" other;
+          calls := released))
+    Graph.[ GLOBAL; THREAD_LOCAL; RELAXED ];
+  (* [Graph.end_capture] keeps the runtime lock, so it must not wait for the stream. *)
+  report "end of an unjoined capture with work pending" (fun () ->
+      let stream = new_stream () in
+      let result = Bigarray.(Array1.create int32 c_layout 1) in
+      Deviceptr.memset_d32 target 0 ~length:1;
+      Stream.launch_kernel spin ~grid_dim_x:1 ~block_dim_x:1 ~shared_mem_bytes:0 stream
+        [ Stream.Tensor target ];
+      unjoin stream;
+      end_unjoined stream;
+      require "it waited for the work" (not (Stream.is_ready stream));
+      Stream.synchronize stream;
+      Deviceptr.memcpy_D_to_H ~dst:(Bigarray.genarray_of_array1 result) ~src:target ();
+      require "the work was lost" (result.{0} = Test_support.spin_of_zero));
   let end_invalidated stream =
     match Graph.end_capture stream with
     | graph ->
@@ -352,11 +401,6 @@ let () =
   (* What a finalizer or another thread does on the stream at any point of [Graph.end_capture] comes
      before all of its HIP calls or after them: nothing lands in the empty capture, and that
      capture's graph stays private. *)
-  let target = Deviceptr.mem_alloc ~size_in_bytes in
-  let read = Bigarray.(Array1.create int8_unsigned c_layout 1) in
-  let write value stream =
-    Stream.memset_d8 target (Unsigned.UChar.of_int value) ~length:1 stream
-  in
   List.iter
     (fun (who, run) ->
       let stream = new_stream () in
@@ -397,43 +441,55 @@ let () =
           require "accepted work was lost" (read.{0} = if written then 1 else 0)))
     [ ("a finalizer", fun f -> f ()); ("another thread", on_another_thread) ];
   (* Neither thread waits for the other, so that either can be anywhere in its call. *)
-  let stream = new_stream () in
-  case "end of an invalidated capture raced by another thread" both (fun () ->
-      for _ = 1 to 200 do
-        invalidate stream;
-        let thread = Thread.create (fun () -> end_invalidated stream) () in
-        end_invalidated stream;
-        Thread.join thread
-      done;
-      calls := [];
-      usable "stream" stream;
-      calls := [];
-      Graph.begin_capture stream;
-      collect_during_capture ();
-      end_capture stream);
-  (* What the hook raises for the empty capture is suppressed, so it hears of all of it. *)
-  report "hook raises while the stream is made usable" (fun () ->
+  let forked = new_stream () in
+  List.iter
+    (fun (what, spoil) ->
       let stream = new_stream () in
-      invalidate stream;
-      let heard = ref [] in
-      hip_call_hook :=
-        Some
-          (fun ~message ~status ->
-            heard := (message, is_success status) :: !heard;
-            raise Exit);
-      (match Graph.end_capture stream with
-      | _ -> require "the hook's exception was lost" false
-      | exception Exit -> ());
-      hip_call_hook := Some record_call;
-      require "unexpected calls"
-        (List.rev !heard
-        = [
-            ("hip_stream_end_capture", false);
-            ("hip_stream_begin_capture", true);
-            ("hip_stream_end_capture", true);
-            ("hip_graph_destroy", true);
-          ]);
-      usable "stream" stream);
+      case ("end of an " ^ what ^ " capture raced by another thread") both (fun () ->
+          for _ = 1 to 200 do
+            spoil stream;
+            let thread = Thread.create (fun () -> end_invalidated stream) () in
+            end_invalidated stream;
+            Thread.join thread
+          done;
+          calls := [];
+          usable "stream" stream;
+          calls := [];
+          Graph.begin_capture stream;
+          collect_during_capture ();
+          end_capture stream))
+    [ ("invalidated", invalidate); ("unjoined", fun stream -> unjoin ~forked stream) ];
+  (* What the hook raises for the empty capture is suppressed, so it hears of all of it. *)
+  List.iter
+    (fun (what, spoil, query) ->
+      report ("hook raises while the stream of an " ^ what ^ " capture is made usable") (fun () ->
+          let stream = new_stream () in
+          spoil stream;
+          let heard = ref [] in
+          hip_call_hook :=
+            Some
+              (fun ~message ~status ->
+                (* An event that an earlier step dropped can be collected at any point. *)
+                if message <> "hip_event_destroy" then
+                  heard := (message, is_success status) :: !heard;
+                raise Exit);
+          (match Graph.end_capture stream with
+          | _ -> require "the hook's exception was lost" false
+          | exception Exit -> ());
+          hip_call_hook := Some record_call;
+          require "unexpected calls"
+            (List.rev !heard
+            = (("hip_stream_end_capture", false) :: query)
+              @ [
+                  ("hip_stream_begin_capture", true);
+                  ("hip_stream_end_capture", true);
+                  ("hip_graph_destroy", true);
+                ]);
+          usable "stream" stream))
+    [
+      ("invalidated", invalidate, []);
+      ("unjoined", (fun stream -> unjoin stream), [ ("hip_stream_query", false) ]);
+    ];
   let destroyed_capturing = [ "hip_stream_synchronize refused"; "hip_stream_destroy" ] in
   let stream = new_stream () in
   case "capturing stream destroyed" ~own:destroyed_capturing both (fun () ->
