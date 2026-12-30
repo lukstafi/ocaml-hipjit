@@ -138,8 +138,9 @@ let () =
     let on_own_device =
       [ "hip_pointer_get_attribute"; "hip_get_device"; switch; free_async; switch ]
     in
-    let test_on_default_stream name ?on_call ?(alloc = Stream.mem_alloc Stream.no_stream) finish =
-      test name ?on_call ~accept:[ on_own_device ] (fun () ->
+    let test_on_default_stream name ?on_call ?(calls = on_own_device)
+        ?(alloc = Stream.mem_alloc Stream.no_stream) finish =
+      test name ?on_call ~accept:[ calls ] (fun () ->
           let collected = drop_allocation alloc finish in
           collect ();
           if not !collected then failwith (name ^ ": the allocation was not collected"))
@@ -149,6 +150,13 @@ let () =
     test_on_default_stream "explicit free on the default stream, then dropped" free_on_default;
     test_on_default_stream "explicit free on the default stream of memory from hipMalloc"
       ~alloc:Deviceptr.mem_alloc free_on_default;
+    let alloc_nothing ~size_in_bytes:_ = Stream.mem_alloc Stream.no_stream ~size_in_bytes:0 in
+    test_on_default_stream "allocation of no bytes on the default stream dropped"
+      ~calls:[ free_async ] ~alloc:alloc_nothing ignore;
+    test_on_default_stream "explicit free of an allocation of no bytes on the default stream"
+      ~calls:[ free_async ] ~alloc:alloc_nothing (fun ptr ->
+        free_on_default ptr;
+        if not (Deviceptr.is_freed ptr) then failwith "the memory is reported as not freed");
     let other = Stream.create () in
     test_on_default_stream "explicit free on the default stream of another stream's memory"
       ~alloc:(Stream.mem_alloc other) free_on_default;

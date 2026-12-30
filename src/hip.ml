@@ -1200,11 +1200,15 @@ module Stream = struct
      The hook can raise or change the current device, so it hears of the calls only after the
      last. *)
   let free_on_default_stream (Deviceptr { ptr; freed } as handle) =
-    let calls = Hip_ffi.C.free_on_own_device (voidp_of_memptr ptr) ~freed in
-    attempting (fun attempt ->
-        List.iter (fun (message, status) -> attempt (fun () -> check message status)) calls;
-        (* See [Deviceptr.check_free]. *)
-        keep_alive handle)
+    if Unsigned.UInt64.(equal ptr zero) then
+      (* An allocation of no bytes: it has no device to ask for, and HIP accepts its free. *)
+      free_async handle no_stream.stream
+    else
+      let calls = Hip_ffi.C.free_on_own_device (voidp_of_memptr ptr) ~freed in
+      attempting (fun attempt ->
+          List.iter (fun (message, status) -> attempt (fun () -> check message status)) calls;
+          (* See [Deviceptr.check_free]. *)
+          keep_alive handle)
 
   (* What frees an allocation of [stream]. It does not hold the stream itself: see [mem_alloc]. *)
   let free_on stream =
