@@ -101,7 +101,11 @@ val hip_call_hook : (message:string -> status:result -> unit) option ref
     The calls behind a free on {!Stream.no_stream} (see {!Stream.mem_free}) are reported only after
     the last of them, when the previous device is current again. An operation during which its stream
     was destroyed is reported after the calls that complete the destruction (see
-    {!Stream.destroy}). *)
+    {!Stream.destroy}).
+
+    An exception that a finalizer of the program raises just after a driver call, before the hook
+    runs, goes to the caller, and the hook then does not hear of that call. So it can miss the
+    destruction of a {!Delimited_event} that took place. *)
 
 val init : ?flags:int -> unit -> unit
 (** Must be called before any other function. [flags] must be [0]. See
@@ -837,7 +841,12 @@ module Delimited_event : sig
   (** Returns [true] if the event is released (i.e. already synchronized). *)
 
   val synchronize : t -> unit
-  (** Blocks until the event completes, then destroys (releases) it. No-op if already released. *)
+  (** Blocks until the event completes, then destroys (releases) it. No-op if already released.
+
+      The event is destroyed once, also when several threads or domains call this, and after the
+      last call on it that is still running. This can be interrupted by an exception from a
+      finalizer of the program. {!is_released} then tells whether the event was destroyed, and if
+      not, this can be called again. {!hip_call_hook} may not have heard of the destruction. *)
 
   val wait : Stream.t -> t -> unit
   (** Makes all future work submitted to the stream wait for the event; no-op if the event is

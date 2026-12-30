@@ -10,7 +10,8 @@
   refused the call, crashed, or began a capture that nobody could end. The stream is now destroyed
   after the operation, which waits for the work it queued. The arguments of a launch are now retained
   also when `hip_call_hook` raises after it. A `Delimited_event` that a finalizer releases during a
-  call on it is likewise destroyed only after the call (#56).
+  call on it is likewise destroyed only after the call, and exactly once: a finalizer that raised in
+  `Delimited_event.synchronize` could make the next release destroy it again, which crashed (#56).
 
 - A module stays loaded as long as it, or one of its functions, can be reached. If another finalizer
   stored a `Module.t` or a `Module.func`, the module was unloaded all the same, and HIP then used a

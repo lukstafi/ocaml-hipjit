@@ -19,6 +19,9 @@ let at_allocations action f =
     ignore (Gc.Memprof.start ~sampling_rate:1. ~callstack_size:0 tracker);
     Fun.protect ~finally:Gc.Memprof.stop f
 
+(* Has Memprof let go of the last [action], which it keeps with all that it refers to. *)
+let forget_action () = at_allocations ignore ignore
+
 (* Collects at every allocation of [f], also between reading a value's address and the driver call
    that uses it. *)
 let collecting_at_allocations f = at_allocations Gc.full_major f

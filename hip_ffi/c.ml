@@ -128,3 +128,18 @@ let free_on_own_device memory ~freed =
        ])
     |> List.filteri (fun i _ -> i < abs made)
     |> List.mapi (fun i message -> (message, CArray.get statuses i))
+
+type event_destruction = nativeint * nativeint
+
+(* What [move_event] needs to destroy the event. *)
+let event_destruction event =
+  let open Ctypes in
+  (Hipjit_loader.symbol_address library "hipEventDestroy", raw_address_of_ptr (to_voidp event))
+
+(* See move_event_stubs.c. Returns the number of the status of [hipEventDestroy], which is 0 for a
+   success, or -1 if this did not have to destroy the event. *)
+external move_event : int Atomic.t -> event_destruction -> step:int -> int = "hipjit_hip_move_event"
+
+let result_of_int number =
+  let open Ctypes in
+  !@(from_voidp Types.hip_result (to_voidp (allocate int number)))
