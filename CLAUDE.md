@@ -109,6 +109,13 @@ Bindings to AMD HIP (`amdhip64`) and hiprtc, deliberately mirroring
   makes that call first. `hipStreamSynchronize` marks it too, but would wait, under the runtime lock,
   on a HIP that does not refuse it. Until the repair, `hipMallocAsync` and `hipFreeAsync` on the
   stream crash (the capture's graph is gone), so it must come before any release that waited.
+- `hipStreamDestroy` forgets a `GLOBAL` or `THREAD_LOCAL` capture for the whole process and the
+  calling thread, but not in the thread-local list of the thread that began it (ROCm 7.1). That list
+  keeps the dangling stream, and each call that checks it there is refused and writes the stream's
+  capture status through it. No HIP call reaches another thread's list, or removes the entry once the handle
+  is gone, so this is documented (`Graph.begin_capture`), not repaired. A finalizer that waited for
+  the capturing thread would keep the capture open for every thread, and for good if that thread has
+  ended or never runs a finalizer again.
 - `hipFreeAsync` takes the NULL stream as the current device's, whatever the memory's device is, so
   `Stream.free_on_default_stream` (explicit frees and finalizers) makes current the device that
   `hipPointerGetAttribute` names: the one `hipFreeAsync` itself uses to find the memory's pool.
@@ -252,6 +259,10 @@ compile), then with the SDK directory moved away (must start; hiprtc raises `Lib
   for it, does to an open capture, by mode, thread and stream. Its golden is HIP's behavior, not
   ours: if it differs on a new ROCm, change the list at `Graph.begin_capture` in `hip.mli` with it. A
   new such call goes on its list.
+- `test/test_capture_threads` (GPU): what the thread that began a capture can do after the stream
+  was destroyed, by mode, thread and way (explicit or finalizer). Its golden is HIP's behavior too:
+  if it differs on a new ROCm, change `Graph.begin_capture` and `Stream.destroy` in `hip.mli` with
+  it. Each case makes one refused call on a thread that then ends: more calls there have crashed HIP.
 - `test/test_primary_ctx_reset` (GPU): values of every kind survive `Device.primary_ctx_reset` and
   the last `Device.primary_ctx_release`, and their clean-ups reach HIP and spare newer memory: by
   finalizers, except for the delimited event and the stream, which are released explicitly. If it

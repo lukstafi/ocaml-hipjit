@@ -647,6 +647,11 @@ module Stream : sig
       {!mem_free} still works. This is no protection from another domain: except for {!mem_free},
       the caller must ensure that no operation on the stream is running when it is destroyed.
 
+      Do not call this for a stream that is capturing a graph in [GLOBAL] (the default) or
+      [THREAD_LOCAL] mode on another thread than the one that began the capture, nor drop such a
+      stream. The capturing thread could then no longer allocate device memory, and HIP can crash:
+      see {!Graph.begin_capture}.
+
       Destroying {!no_stream} is a no-op. *)
 
   val get_device : t -> Device.t
@@ -947,6 +952,19 @@ module Graph : sig
 
       A capture is ended by {!end_capture}, also when that raises for an invalidated or unjoined
       capture, or by {!Stream.destroy} of the capturing stream.
+
+      A stream that captures in [GLOBAL] or [THREAD_LOCAL] mode must not be destroyed on another
+      thread than the one that began the capture, neither by {!Stream.destroy} nor by its finalizer.
+      The finalizer can run on any thread, so do not drop the stream before the capture has ended.
+      Otherwise ROCm 7.1 ends the capture for all threads but the one that began it. For the rest of
+      that thread's life:
+      - HIP refuses {!Deviceptr.mem_alloc} and {!Deviceptr.mem_free} there. It also refuses to
+        query or synchronize an event or a stream other than {!Stream.no_stream}.
+      - Each such refusal writes to memory that HIP has freed. This can crash the process later, or
+        make HIP refuse work on a new stream.
+
+      The binding cannot undo this. On other threads HIP goes on accepting these calls. A capture in
+      [RELAXED] mode has no such limit.
 
       A call that only asks about work, or waits for it, can invalidate a capture. These are
       {!Stream.is_ready}, {!Stream.synchronize}, {!Event.query}, {!Event.synchronize}, and for an

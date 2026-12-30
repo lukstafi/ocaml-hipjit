@@ -13,6 +13,12 @@
   the current device, unlike in CUDA, and that `Device.set_current` does. The behavior is HIP's and
   has not changed (#39).
 
+- The documentation of `Graph.begin_capture` and `Stream.destroy` says that a stream that captures
+  in `GLOBAL` or `THREAD_LOCAL` mode must not be destroyed on another thread than the one that began
+  the capture, also not by its finalizer. That thread can then no longer allocate or free device
+  memory, and each attempt writes to memory that HIP has freed. The behavior is HIP's and has not
+  changed (#64).
+
 ### Fixed
 
 - `Stream.total_unreleased_unfinished_delimited_events` counts an event that `hip_call_hook` releases
