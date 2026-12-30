@@ -96,15 +96,16 @@ let case label ?(own = []) kinds scenario =
   report label (fun () -> run_case ~own kinds scenario)
 
 (* Runs [call] with [nested] in a finalizer that a minor collection starts during it, once [offset]
-   more words are allocated. Whether it did. *)
+   more words are allocated. Whether to try further offsets: not if the call allocated too little for
+   a collection. One that came before the call, for the major heap's sake, says nothing about that:
+   [nested] did not run then, but it can at another offset. *)
 let with_nested_at offset ~nested call =
-  let inside = ref false and ran = ref false in
+  let inside = ref false and collected = ref false in
   let[@inline never] arm () =
     Gc.finalise_last
       (fun () ->
-        if !inside then (
-          ran := true;
-          nested ()))
+        collected := true;
+        if !inside then nested ())
       (ref 0)
   in
   Gc.minor ();
@@ -115,7 +116,7 @@ let with_nested_at offset ~nested call =
   inside := true;
   call ();
   inside := false;
-  !ran
+  !collected
 
 (* [scenario ~overlap] passes its call to [overlap], which runs [nested] at a later allocation of
    the call each time, until the call has no more. [nested] tells whether it met what the case is
@@ -450,21 +451,22 @@ let () =
   ignore (Sys.opaque_identity spare);
   (* The driver destroys the stream only when [Graph.end_capture] is done with it. *)
   report "end of an invalidated capture overlapped by a destruction" (fun () ->
-      let other = new_stream () in
+      let other = new_stream () and overlapped = ref false in
       let rec from offset =
-        let stream = Stream.create () in
+        let stream = Stream.create () and destroyed = ref false in
         invalidate stream;
         calls := [];
         let ran =
           with_nested_at offset
-            ~nested:(fun () -> try Stream.destroy stream with Hip_error _ -> ())
+            ~nested:(fun () ->
+              destroyed := true;
+              try Stream.destroy stream with Hip_error _ -> ())
             (fun () -> end_invalidated stream)
         in
-        if ran then
-          require
-            ("not destroyed once: " ^ show !calls)
-            (List.filter (( = ) "hip_stream_destroy") !calls = [ "hip_stream_destroy" ])
-        else Stream.destroy stream;
+        if !destroyed then overlapped := true else Stream.destroy stream;
+        require
+          ("not destroyed once: " ^ show !calls)
+          (List.filter (( = ) "hip_stream_destroy") !calls = [ "hip_stream_destroy" ]);
         (* The captures are still counted right: this one holds the release. *)
         run_case ~own:[] [ memory ] (fun () ->
             Graph.begin_capture other;
@@ -472,7 +474,8 @@ let () =
             end_capture other);
         if ran && !problems = [] then from (offset + 5)
       in
-      from 0);
+      from 0;
+      require "the call was never overlapped" !overlapped);
   (* What the hook raises for the empty capture is suppressed, so it hears of all of it. *)
   report "hook raises while the stream is made usable" (fun () ->
       let stream = new_stream () in
