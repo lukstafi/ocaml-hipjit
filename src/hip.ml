@@ -671,19 +671,15 @@ let with_live_stream ~func stream call =
    we have no completion fence, and the stream itself may already be in its finalizer. *)
 let unsynchronized = Atomic.make []
 
-(* Synchronizes a stream marked as destroyed, before its handle is given up. Returns whether HIP
-   confirms that the stream's work is done. *)
-let synchronize_destroyed ~attempt stream handle =
-  let synchronized = ref false in
-  attempt (fun () ->
-      let status = Hip.hip_stream_synchronize handle in
-      synchronized := is_success status;
-      if !synchronized then (
-        Gate.synchronized stream.gate;
-        stream.args_lifetimes := []);
-      check "hip_stream_synchronize" status);
-  !synchronized
+(* Synchronizes a stream marked as destroyed, before its handle is given up. *)
+let synchronize_destroyed stream handle =
+  let status = Hip.hip_stream_synchronize handle in
+  if is_success status then (
+    Gate.synchronized stream.gate;
+    stream.args_lifetimes := []);
+  check "hip_stream_synchronize" status
 
+(* Follows [synchronize_destroyed], which leaves nothing to retain if it succeeds. *)
 let retain_unsynchronized stream =
   if !(stream.args_lifetimes) <> [] then prepend unsynchronized !(stream.args_lifetimes)
 
@@ -692,19 +688,25 @@ let retain_unsynchronized stream =
    another one: memory of the stream is freed, and [args] dropped, on the strength of it. *)
 let enqueue ?args ~func stream call =
   with_live_stream ~func stream (fun handle ->
-      let finish ~queued =
+      let rec finish ~queued =
         (* Before anything allocates: a finalizer that raises there must not leave the stream's
            memory to be freed while the work runs. *)
         let destroyed_before = Atomic.get stream.destroyed in
         if destroyed_before then Gate.must_synchronize stream.gate;
-        if queued then
-          Option.iter
-            (fun args -> stream.args_lifetimes := args :: !(stream.args_lifetimes))
-            args;
-        if Atomic.get stream.destroyed then (
-          if not destroyed_before then Gate.must_synchronize stream.gate;
-          if not (synchronize_destroyed ~attempt:(fun step -> quietly step ()) stream handle) then
+        try
+          if queued then
+            Option.iter
+              (fun args -> stream.args_lifetimes := args :: !(stream.args_lifetimes))
+              args;
+          if Atomic.get stream.destroyed then (
+            if not destroyed_before then Gate.must_synchronize stream.gate;
+            quietly (synchronize_destroyed stream) handle;
             retain_unsynchronized stream)
+        with exn ->
+          (* Only a finalizer raises here, and each one just once. The work still needs all this. *)
+          let bt = Printexc.get_raw_backtrace () in
+          finish ~queued;
+          Printexc.raise_with_backtrace exn bt
       in
       match call handle with
       | status ->
@@ -1477,10 +1479,9 @@ module Stream = struct
   let destroy stream =
     if stream != no_stream && Atomic.compare_and_set stream.destroyed false true then
       attempting @@ fun attempt ->
-      let synchronized =
-        Gate.hold stream.gate (synchronize_destroyed ~attempt stream) = Some true
-      in
-      release_events ~attempt ~synchronized stream;
+      attempt (fun () ->
+          ignore (Gate.hold stream.gate (synchronize_destroyed stream) : unit option));
+      release_events ~attempt ~synchronized:(Gate.is_drained stream.gate) stream;
       retain_unsynchronized stream;
       Atomic.decr total_live_streams;
       attempt (fun () -> Gate.leave stream.gate)

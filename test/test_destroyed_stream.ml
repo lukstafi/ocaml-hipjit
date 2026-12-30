@@ -143,6 +143,44 @@ let destroyed_during ~raising (name, operation) =
     (match !problem with None -> "PASS" | Some reason -> "FAIL, " ^ reason);
   !problem = None
 
+(* A launch that HIP accepted retains its arguments also when a finalizer raises after that, at any
+   allocation. [value] is one of them. *)
+let launch_retains kernel =
+  let base = Deviceptr.mem_alloc ~size_in_bytes and stream = Stream.create () in
+  let host = Bigarray.(Array1.create int32 c_layout 1) in
+  let met = ref false and lost = ref false in
+  let rec from offset =
+    Deviceptr.memset_d32 base 0 ~length:1;
+    let collected = ref false and raised = ref false in
+    let[@inline never] launch () =
+      let value = { Deviceptr.base; offset_bytes = 0 } in
+      Gc.finalise_last (fun () -> collected := true) value;
+      Stream.launch_kernel kernel ~grid_dim_x:1 ~block_dim_x:1 ~shared_mem_bytes:0 stream
+        [ Stream.Tensor_at value ]
+    in
+    let more =
+      Test_support.with_nested_at offset
+        ~nested:(fun () -> raise Exit)
+        (fun () -> try launch () with Exit -> raised := true)
+    in
+    Gc.full_major ();
+    let early = !collected in
+    Stream.synchronize stream;
+    Deviceptr.memcpy_D_to_H ~dst:(Bigarray.genarray_of_array1 host) ~src:base ();
+    if host.{0} = 1l then (
+      if early then lost := true;
+      if !raised then met := true);
+    if more then from (offset + 2)
+  in
+  from 0;
+  Stream.destroy stream;
+  let passed = !met && not !lost in
+  Printf.printf "Stream.launch_kernel retains its arguments when a finalizer raises: %s\n%!"
+    (if passed then "PASS"
+     else if !lost then "FAIL, they were collected before the synchronization"
+     else "FAIL, no finalizer raised after HIP accepted the launch");
+  passed
+
 (* [hipGetStreamDeviceId] returns no status, so its report, which [run] relies on, has a check of
    its own. The hook also shows that it can call [error_name] without running itself again. *)
 let get_device_id_is_reported () =
@@ -197,6 +235,7 @@ let () =
   Context.set_current ctx;
   let null_stream_usable = destroy_null_stream () in
   let reported = get_device_id_is_reported () in
+  let retained = launch_retains (compile device) in
   if not (Device.get_attributes device).memory_pools_supported then
     print_endline "Skipped the rest: the device does not support memory pools"
   else (
@@ -224,4 +263,4 @@ let () =
     Delimited_event.wait stream released;
     print_endline "Delimited_event.wait on a released event: PASS";
     ignore (Sys.opaque_identity ctx));
-  if not (null_stream_usable && reported) then exit 1
+  if not (null_stream_usable && reported && retained) then exit 1
