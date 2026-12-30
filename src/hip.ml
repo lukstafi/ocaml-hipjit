@@ -73,7 +73,9 @@ let retire_captures count =
    the default stream, and records it into the graph on the capturing stream.
 
    It does not queue the release: another finalizer can have made the value reachable again, and the
-   program can then use it as before. And since the release runs in a finalizer, no other finalizer
+   program can then use it as before. That goes for a value left to a later collection. One that is
+   released here can have been made reachable by a finalizer of the same collection, with or without
+   captures: [Gc.finalise] cannot tell, and hip.mli warns of it. And since the release runs in a finalizer, no other finalizer
    of the domain can begin a capture in the middle of it: OCaml does not nest them.
 
    [cleanup] can run on another thread than the one that dropped [value], with another current

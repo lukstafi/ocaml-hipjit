@@ -68,7 +68,8 @@ Bindings to AMD HIP (`amdhip64`) and hiprtc, deliberately mirroring
   during a graph capture, and ROCm 7.1 refuses `hipFreeAsync` whichever thread captures in whichever
   mode. Never queue the releases for the end of the capture: another finalizer can make a waiting
   value reachable again, and a release outside a finalizer can be interrupted by one that begins a
-  capture. Every way out of a capture must reach `retire_captures` (`Graph.end_capture`, or
+  capture. (Not covered, with or without captures: the program's `Gc.finalise` function that saves a
+  value in the very collection that releases it. `hip.mli` warns of it.) Every way out of a capture must reach `retire_captures` (`Graph.end_capture`, or
   `Stream.leave` once the driver destroyed the stream), and only one may count a capture off. So
   nothing that allocates comes between HIP's answer to a begin or an end and its counting, or a
   finalizer could raise, end the capture or destroy the stream there: both are C stubs, and

@@ -17,6 +17,12 @@
     While a graph capture begun by {!Graph.begin_capture} is open, on any thread and in any mode,
     finalizers release only contexts and capturing streams: see {!Graph.begin_capture}.
 
+    A finalizer that the program attaches to a value of this library with [Gc.finalise] can make the
+    value reachable again, but that does not stop this library's finalizer: OCaml runs both after the
+    same collection, usually the program's first. So do not use the value in such a finalizer, or
+    after it, unless a capture stays open until the finalizers of that collection have run. Then the
+    value was not released and is as good as new, except for a context or a capturing stream.
+
     Differences from `cudajit` worth knowing:
     - Device pointers are [void*] on the AMD platform; {!Deviceptr.t} still supports byte-offset
       arithmetic.

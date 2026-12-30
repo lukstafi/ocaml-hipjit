@@ -53,8 +53,8 @@
   since the call returns no status. The hook's documentation now says that the calls behind
   `error_name` and `error_string` are not reported (#27).
 
-- What the garbage collector finalizes during a graph capture is released when the last open capture
-  ends. HIP refused such a release, which leaked the resource and could make `Graph.end_capture` fail
+- What the garbage collector finalizes during a graph capture is not released before the last open
+  capture has ended; #60 above says when it is. HIP refused such a release, which leaked the resource and could make `Graph.end_capture` fail
   with `HIP_ERROR_STREAM_CAPTURE_INVALIDATED`; memory allocated on `Stream.no_stream` crashed
   ROCm 7.1. This covers captures begun by `Graph.begin_capture`, on any thread and in any mode.
   Explicit releases are unchanged (#26).
