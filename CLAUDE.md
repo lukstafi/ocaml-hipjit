@@ -185,6 +185,10 @@ compile), then with the SDK directory moved away (must start; hiprtc raises `Lib
 - `test/`: GPU tests, skipped when `HIPJIT_NO_GPU=true`. Run rules pipe through
   `filter_output.exe` to drop the `HIP Library Path:` banner that `amdhip64_*.dll` prints to stdout
   on load; they set no PATH (the loader finds the SDK).
+- `.github/scripts/repeat-gpu-tests.sh [RUNS] [JOBS]` repeats every GPU test (20 runs, 4 at a time by
+  default), for a change that a test depending on the collector must vouch for. It takes the list
+  from `test/dune` and refuses a stanza form it does not know: teach it a new form there. It does not
+  replace `dune runtest`.
 - `test/test_provenance.ml` prints only machine-independent facts; run it with
   `HIPJIT_SHOW_PROVENANCE=true` to dump the actual libraries, driver and firmware values.
 - `test/test_dropped_stream` (GPU): the clean-up calls HIP receives, in order, when a stream and
