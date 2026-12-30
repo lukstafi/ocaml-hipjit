@@ -118,21 +118,22 @@ let with_nested_at offset ~nested call =
   !ran
 
 (* [scenario ~overlap] passes its call to [overlap], which runs [nested] at a later allocation of
-   the call each time, until the call has no more. [nested] tells whether it began a capture. *)
-let overlapping label kind ~nested scenario =
+   the call each time, until the call has no more. [nested] tells whether it began, or ended, the
+   capture that the case is about. *)
+let overlapping ?(own = []) label kind ~nested scenario =
   report label (fun () ->
-      let began = ref 0 in
+      let hits = ref 0 in
       let rec from offset =
         let ran = ref false in
-        run_case ~own:[] [ kind ]
+        run_case ~own [ kind ]
           (scenario ~overlap:(fun call ->
-               let before = !began in
-               ran := with_nested_at offset ~nested:(fun () -> if nested () then incr began) call;
-               !began > before));
+               let before = !hits in
+               ran := with_nested_at offset ~nested:(fun () -> if nested () then incr hits) call;
+               !hits > before));
         if !ran && !problems = [] then from (offset + 5)
       in
       from 0;
-      require "no capture began inside the call" (!began > 0))
+      require "no capture began or ended inside the call" (!hits > 0))
 
 let begins stream =
   match Graph.begin_capture stream with () -> true | exception Hip_error _ -> false
@@ -142,8 +143,7 @@ let on_another_thread f =
   Thread.join (Thread.create (fun () -> try f () with exn -> result := Error exn) ());
   Result.iter_error raise !result
 
-(* Each capture has a stream of its own: ROCm 7.1 refuses work on a stream whose capture was
-   invalidated. They are kept, so that only [begin_and_drop] adds a stream's clean-up. *)
+(* The streams are kept, so that only [begin_and_drop] adds a stream's clean-up. *)
 let streams = ref []
 
 let new_stream () =
@@ -322,6 +322,94 @@ let () =
       refused "hipErrorStreamCaptureUnsupported" (fun () -> Deviceptr.mem_free explicit);
       refused "hipErrorStreamCaptureInvalidated" (fun () -> Graph.end_capture stream));
   Deviceptr.mem_free explicit;
+  (* The stream, and one that joined its capture, take work and captures again, and what was held
+     during the capture is freed on them. *)
+  let usable name stream =
+    let attempt what f =
+      try f ()
+      with exn -> require (Printf.sprintf "%s: %s: %s" name what (Printexc.to_string exn)) false
+    in
+    attempt "synchronize" (fun () -> Stream.synchronize stream);
+    attempt "record" (fun () -> Event.record (Event.create ()) stream);
+    attempt "capture" (fun () ->
+        Graph.begin_capture stream;
+        Graph.destroy (Graph.end_capture stream))
+  in
+  List.iter
+    (fun mode ->
+      let stream = new_stream () and joined = new_stream () in
+      let fork = Event.create () and join = Event.create () in
+      case
+        (Sexplib0.Sexp.to_string (Graph.sexp_of_capture_mode mode)
+        ^ ", streams of an invalidated capture")
+        ~own:[ "hip_stream_synchronize refused" ]
+        (both @ pool_memory stream @ pool_memory joined)
+        (fun () ->
+          Graph.begin_capture ~mode stream;
+          Event.record fork stream;
+          Event.wait joined fork;
+          Event.record join joined;
+          Event.wait stream join;
+          collect_during_capture ();
+          refused "hipErrorStreamCaptureUnsupported" (fun () -> Stream.synchronize stream);
+          refused "hipErrorStreamCaptureInvalidated" (fun () -> Graph.end_capture stream);
+          let released = !calls in
+          usable "stream" stream;
+          usable "joined stream" joined;
+          calls := released))
+    Graph.[ GLOBAL; THREAD_LOCAL; RELAXED ];
+  (* A finalizer that [Graph.end_capture] runs stands in for another domain: it makes a synchronous
+     call at a later allocation each time. During the empty capture this invalidates that one too. *)
+  report "invalidated again while the stream is made usable" (fun () ->
+      let stream = new_stream () and target = Deviceptr.mem_alloc ~size_in_bytes in
+      let invalidated_again = ref false in
+      let rec from offset =
+        let statuses = ref [] in
+        Graph.begin_capture stream;
+        refused "hipErrorStreamCaptureUnsupported" (fun () -> Stream.synchronize stream);
+        hip_call_hook :=
+          Some
+            (fun ~message ~status ->
+              if message = "hip_stream_end_capture" then statuses := is_success status :: !statuses);
+        let ran =
+          with_nested_at offset
+            ~nested:(fun () ->
+              try Deviceptr.memset_d8 target Unsigned.UChar.zero ~length:1 with Hip_error _ -> ())
+            (fun () ->
+              refused "hipErrorStreamCaptureInvalidated" (fun () -> Graph.end_capture stream))
+        in
+        hip_call_hook := Some record_call;
+        (match !statuses with
+        | [ true; false ] -> ()
+        | [ true; false; false ] -> invalidated_again := true
+        | _ -> require "unexpected ends of captures" false);
+        usable "stream" stream;
+        if ran && !problems = [] then from (offset + 5)
+      in
+      from 0;
+      require "the empty capture was never invalidated" !invalidated_again);
+  let stream = new_stream () in
+  overlapping "end of an invalidated capture overlapped by an end" memory
+    ~own:[ "hip_stream_synchronize refused" ]
+    ~nested:(fun () ->
+      match Graph.end_capture stream with
+      | graph ->
+          Graph.destroy graph;
+          true
+      | exception Hip_error _ -> false)
+    (fun ~overlap () ->
+      Graph.begin_capture stream;
+      refused "hipErrorStreamCaptureUnsupported" (fun () -> Stream.synchronize stream);
+      let _ : bool =
+        overlap (fun () ->
+            match Graph.end_capture stream with
+            | _ -> require "the invalidated capture returned a graph" false
+            | exception Hip_error _ -> ())
+      in
+      (* The captures are still counted right: this one holds the release. *)
+      Graph.begin_capture stream;
+      collect_during_capture ~at_once:[ "hip_stream_synchronize refused" ] ();
+      end_capture stream);
   let destroyed_capturing = [ "hip_stream_synchronize refused"; "hip_stream_destroy" ] in
   let stream = new_stream () in
   case "capturing stream destroyed" ~own:destroyed_capturing both (fun () ->

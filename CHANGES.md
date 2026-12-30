@@ -4,6 +4,11 @@
 
 ### Fixed
 
+- A stream can be used, or captured again, after `Graph.end_capture` raises
+  `HIP_ERROR_STREAM_CAPTURE_INVALIDATED`. HIP refused all further work on it, and the finalizers of
+  memory allocated on it did not free that memory. `Graph.end_capture` now begins and ends an empty
+  capture before it raises, and `hip_call_hook` hears of these calls (#35).
+
 - A memset or a copy on the last use of a `Deviceptr` keeps the pointer alive until the HIP call
   returns, in `Deviceptr` and in `Stream`. A collection during the call could free the memory first,
   and HIP then used an address that was free or belonged to another allocation. A pointer from

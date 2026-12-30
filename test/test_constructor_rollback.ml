@@ -327,8 +327,7 @@ let retries label ?(before_capture = ignore) ~call f =
         collect ();
         saw_original)
   in
-  (* HIP refuses to synchronize it from now on, but destroys it. *)
-  (match Stream.destroy capture with () -> () | exception Hip_error _ -> ());
+  Stream.destroy capture;
   expect (label ^ " retries a refused rollback") ~expected:[ "hip_free refused"; "hip_free" ] calls
     saw_original
 
