@@ -600,8 +600,9 @@ module Stream : sig
       On {!no_stream} the finalizer frees with the device current that was current at the allocation,
       whose default stream orders the free, and then makes the previous device current again.
       During a graph capture, HIP crashes in that free and in an allocation on {!no_stream}: see
-      {!mem_free}. The finalizer waits for the captures that {!Graph.begin_capture} describes, but
-      not for one started by other code.
+      {!mem_free}. The finalizer waits for a capture begun by {!Graph.begin_capture}, unless another
+      thread is already running the finalizer when the capture begins. It does not wait for a capture
+      started by other code. In both cases it can crash.
 
       The allocation does not keep the stream alive. A stream dropped after a launch is finalized
       (see {!create}), which releases the launch's arguments to be collected in turn. Once the
