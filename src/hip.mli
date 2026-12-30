@@ -608,7 +608,9 @@ module Stream : sig
       Any other operation on the stream also completes first if this is called during it, as a
       finalizer of the program can do at an allocation inside the operation. The operation then
       waits for the work that it queued before the driver destroys the stream. It does not raise the
-      errors of these steps, which only {!hip_call_hook} hears of.
+      errors of these steps, which only {!hip_call_hook} hears of. In the same way, a
+      {!Delimited_event} that is released during a call on it, by this or otherwise, is destroyed
+      after that call.
 
       Once destruction starts, every function that would pass the stream to HIP raises
       {!Use_after_free} instead, also when called from a hook during the destruction. Only

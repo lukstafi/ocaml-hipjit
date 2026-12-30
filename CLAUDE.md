@@ -67,8 +67,13 @@ Bindings to AMD HIP (`amdhip64`) and hiprtc, deliberately mirroring
   the stream only when nobody holds it. Every operation goes through `with_live_stream`, which raises
   once destruction starts, or through `enqueue` if it queues work: a destruction during the call can
   have synchronized the stream before the work was queued, so `enqueue` then does it again, and
-  `Gate.is_drained`, which lets `hipFree` run, counts these synchronizations. Check the status after
+  `Gate.is_drained`, which lets `hipFree` run, asks for a synchronization after the last work. An
+  exception can come at any call, not only at an allocation, so this bookkeeping is made to be
+  repeated: do not count what has to balance. Check the status after
   the hold, not in it, so that a hook which destroys the stream has HIP do it at once.
+  `hold_event` does the same for a delimited event, which its stream's destruction releases. Between
+  HIP's answer to a constructor and its `own_created`, add no allocation: a finalizer that raises
+  there loses the resource.
 - A finalizer's release goes through `finalize`. While `open_captures` is not zero, it attaches
   itself to the value again with `Gc.finalise` and leaves it to a later collection: HIP refuses most
   releases during a graph capture, and ROCm 7.1 refuses `hipFreeAsync` whichever thread captures in
@@ -214,8 +219,10 @@ compile), then with the SDK directory moved away (must start; hiprtc raises `Lib
 - `test/test_dropped_stream` (GPU): the clean-up calls HIP receives, in order, when a stream and
   its allocation are dropped, freed or destroyed in each combination.
 - `test/test_destroyed_stream` (GPU): each operation that takes a stream raises on a destroyed one,
-  with no HIP call, and completes before the destruction if a finalizer destroys the stream during it
-  (`test_capture_releases` does that for the begin and end of a capture). Its first pass destroys the
+  with no HIP call, and completes before the destruction if the stream is destroyed during it, at each
+  allocation in turn (`test_capture_releases` does that for the begin and end of a capture). A real
+  finalizer cannot be made to run at each allocation, so only two operations are also tried with one,
+  and the rest is done from `Gc.Memprof`'s callback. Its first pass destroys the
   stream inside a finalizer's free, which keeps the handle valid, so an unguarded operation is
   reported rather than crashing. A new operation taking a
   stream goes on its list. It sees calls through `hip_call_hook`, so a call that returns no status

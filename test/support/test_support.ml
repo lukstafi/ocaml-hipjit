@@ -23,20 +23,24 @@ let at_allocations action f =
    that uses it. *)
 let collecting_at_allocations f = at_allocations Gc.full_major f
 
-(* Runs [action] at the [n]th allocation of [f], where a finalizer could run and do the same, also
-   raise. [f] must not raise. Returns whether [f] has so many. *)
-let at_allocation n action f =
+(* Runs [action] at each allocation of [f], with its number from 1, where a finalizer could run and
+   do the same, also raise. [f] must not raise. Returns the number of allocations. *)
+let counting_allocations action f =
   let inside = ref false and count = ref 0 in
   let step () =
     if !inside then (
       incr count;
-      if !count = n then action ())
+      action !count)
   in
   at_allocations step (fun () ->
       inside := true;
       f ();
       inside := false);
-  !count >= n
+  !count
+
+(* Runs [action] at the [n]th allocation of [f] only, and returns whether [f] has so many. *)
+let at_allocation n action f =
+  counting_allocations (fun count -> if count = n then action ()) f >= n
 
 (* Runs [run] on the last use of the value from [make], and checks that the driver call [operation]
    returns before the value is found unreachable. Afterwards it synchronizes [stream], where [run]

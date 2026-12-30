@@ -505,15 +505,47 @@ let sexp_of_hip_event (event : hip_event) = sexp_of_voidp @@ Ctypes.to_voidp eve
 
 type lifetime = Remember : 'a -> lifetime
 
+(* Who may still pass a driver handle to HIP: its owner until the release, plus each call on it
+   right now. The last one out destroys the handle, so nobody waits: a finalizer can release it
+   inside any call, on the thread that holds the handle, or on another domain at the same time. *)
+module Users = struct
+  type t = int Atomic.t
+
+  let create () = Atomic.make 1
+
+  let rec enter users =
+    let count = Atomic.get users in
+    count > 0 && (Atomic.compare_and_set users count (count + 1) || enter users)
+
+  let is_last_out users = Atomic.fetch_and_add users (-1) = 1
+
+  (* Runs [call] as a user, then [leave], whose exceptions are dropped if [call] raised. Once the
+     last user is out, runs [closed] instead. The result passes through without an allocation: a
+     finalizer that raised there would lose what a constructor made. *)
+  let hold users ~leave ~closed call =
+    if not (enter users) then closed ()
+    else
+      match call () with
+      | result ->
+          leave ();
+          result
+      | exception exn ->
+          let bt = Printexc.get_raw_backtrace () in
+          quietly leave ();
+          Printexc.raise_with_backtrace exn bt
+end
+
 type delimited_event = {
   event : hip_event;
+  users : Users.t;
   mutable is_released : bool;
+      (* Set when the release starts: HIP destroys the event once no call uses it. *)
   mutable owner : lifetime option;
       (* The stream the event was recorded on, until the event is released: that stream's finalizer
          destroys [event], which must not happen during a HIP call on an event the user kept. *)
 }
 
-let sexp_of_delimited_event { event; is_released; owner = _ } =
+let sexp_of_delimited_event { event; users = _; is_released; owner = _ } =
   Sexplib0.Sexp.List
     [
       Sexplib0.Sexp.List [ Sexplib0.Sexp.Atom "event"; sexp_of_hip_event event ];
@@ -529,34 +561,38 @@ module Gate : sig
   val create : hip_stream -> t
   val sexp_of_handle : t -> Sexplib0.Sexp.t
 
-  val hold : ?leaving:((t -> unit) -> t -> unit) -> t -> (hip_stream -> 'a) -> 'a option
-  (** Runs the call on the handle, which stays valid until the call returns or raises. [None], and
-      no call, once the driver has destroyed the stream. [leaving] runs the exit after a call that
-      returned: that can destroy the stream, and raise. By default its exceptions are dropped, as
-      they are when the call raised. *)
+  val hold :
+    ?leaving:((t -> unit) -> t -> unit) -> t -> closed:(unit -> 'a) -> (hip_stream -> 'a) -> 'a
+  (** Runs the call on the handle, which stays valid until the call returns or raises, or [closed]
+      once the driver has destroyed the stream. [leaving] runs the exit after a call that returned:
+      that can destroy the stream, and raise. By default its exceptions are dropped, as they are
+      when the call raised. *)
 
   val leave : t -> unit
   (** Ends the stream's own use of the handle. *)
 
-  val must_synchronize : t -> unit
-  val synchronized : t -> unit
+  val add_late_work : t -> unit
+  (** Says that work may have been queued since the last synchronization of a destroyed stream. *)
+
+  val synchronize : t -> hip_stream -> hip_result
+  (** Synchronizes a destroyed stream on the handle from [hold]. *)
+
   val is_drained : t -> bool
+  (** Whether a successful [synchronize] came after all the work. *)
+
   val count_capture : t -> unit
   val uncount_capture : t -> unit
   val is_capturing : t -> bool
 end = struct
   type t = {
     handle : hip_stream;
-    users : int Atomic.t;
-        (* Who may still pass the handle to HIP: the stream itself until it is destroyed, plus each
-           call on it right now, a free by a finalizer included. The last one out destroys the
-           handle, so nobody waits: a finalizer can run inside [Stream.destroy] or any other call,
-           on the thread that holds the handle, or on another domain at the same time. *)
-    unsynchronized : int Atomic.t;
-        (* The synchronizations that must still succeed before the stream's work is known to be
-           done: the destruction's, and one for each call that queued work after it. Settled before
-           the exit from [users] of whoever synchronizes, so whoever finds no users left reads the
-           final value. *)
+    users : Users.t;
+    work : int Atomic.t;
+        (* The number of the last work: 1 is all that was queued before the destruction. *)
+    synchronized : int Atomic.t;
+        (* The number of the last work that is known to be done. Written, like [work], before the
+           writer's exit from [users], so whoever finds no users left reads the final values. An
+           exception can come between any two steps: repeating them all then does no harm. *)
     captures : int Atomic.t;
         (* How many of [open_captures] end with the stream: the begins on it that HIP accepted or
            has not answered, less the ends. A stream that joined another one's capture through an
@@ -566,39 +602,40 @@ end = struct
   let create handle =
     {
       handle;
-      users = Atomic.make 1;
-      unsynchronized = Atomic.make 1;
+      users = Users.create ();
+      work = Atomic.make 1;
+      synchronized = Atomic.make 0;
       captures = Atomic.make 0;
     }
 
   let sexp_of_handle gate = sexp_of_voidp @@ Ctypes.to_voidp gate.handle
 
-  let rec enter gate =
-    let users = Atomic.get gate.users in
-    users > 0 && (Atomic.compare_and_set gate.users users (users + 1) || enter gate)
-
   let leave gate =
-    if Atomic.fetch_and_add gate.users (-1) = 1 then (
+    if Users.is_last_out gate.users then (
       let status = Hip.hip_stream_destroy gate.handle in
       (* Also after a refusal: nobody can end the capture of a stream that is marked destroyed. *)
       retire_captures (Atomic.exchange gate.captures 0);
       check "hip_stream_destroy" status)
 
-  let hold ?(leaving = quietly) gate call =
-    if not (enter gate) then None
-    else
-      match call gate.handle with
-      | result ->
-          leaving leave gate;
-          Some result
-      | exception exn ->
-          let bt = Printexc.get_raw_backtrace () in
-          quietly leave gate;
-          Printexc.raise_with_backtrace exn bt
+  let hold ?(leaving = quietly) gate ~closed call =
+    Users.hold gate.users
+      ~leave:(fun () -> leaving leave gate)
+      ~closed
+      (fun () -> call gate.handle)
 
-  let must_synchronize gate = Atomic.incr gate.unsynchronized
-  let synchronized gate = Atomic.decr gate.unsynchronized
-  let is_drained gate = Atomic.get gate.unsynchronized = 0
+  let add_late_work gate = Atomic.incr gate.work
+
+  let rec raise_to number counter =
+    let old = Atomic.get counter in
+    if old < number && not (Atomic.compare_and_set counter old number) then raise_to number counter
+
+  let synchronize gate handle =
+    let work = Atomic.get gate.work in
+    let status = Hip.hip_stream_synchronize handle in
+    if is_success status then raise_to work gate.synchronized;
+    status
+
+  let is_drained gate = Atomic.get gate.synchronized = Atomic.get gate.work
 
   (* Counts an attempt to begin a capture. It comes before the driver call, after which another
      thread's finalizer can already do harm, or end the capture. *)
@@ -657,15 +694,15 @@ let keep_alive value = ignore (Sys.opaque_identity value)
    which must work on a stream that is being destroyed. *)
 let with_live_stream ~func stream call =
   let result =
-    Gate.hold stream.gate (fun handle ->
+    Gate.hold stream.gate
+      ~closed:(fun () -> raise @@ Use_after_free { func; arg = "stream" })
+      (fun handle ->
         (* Somebody else can still hold the handle of a destroyed stream. *)
         check_freed ~func [ ("stream", stream.destroyed) ];
         call handle)
   in
   keep_alive stream;
-  match result with
-  | Some result -> result
-  | None -> raise @@ Use_after_free { func; arg = "stream" }
+  result
 
 (* hipStreamDestroy can return with work still pending. After a failed synchronization
    we have no completion fence, and the stream itself may already be in its finalizer. *)
@@ -673,11 +710,9 @@ let unsynchronized = Atomic.make []
 
 (* Synchronizes a stream marked as destroyed, before its handle is given up. *)
 let synchronize_destroyed stream handle =
-  let status = Hip.hip_stream_synchronize handle in
-  if is_success status then (
-    Gate.synchronized stream.gate;
-    stream.args_lifetimes := []);
-  check "hip_stream_synchronize" status
+  let status = Gate.synchronize stream.gate handle in
+  if is_success status then stream.args_lifetimes := [];
+  status
 
 (* Follows [synchronize_destroyed], which leaves nothing to retain if it succeeds. *)
 let retain_unsynchronized stream =
@@ -688,34 +723,38 @@ let retain_unsynchronized stream =
    another one: memory of the stream is freed, and [args] dropped, on the strength of it. *)
 let enqueue ?args ~func stream call =
   with_live_stream ~func stream (fun handle ->
-      let rec finish ~queued =
-        (* Before anything allocates: a finalizer that raises there must not leave the stream's
-           memory to be freed while the work runs. *)
-        let destroyed_before = Atomic.get stream.destroyed in
-        if destroyed_before then Gate.must_synchronize stream.gate;
-        try
-          if queued then
-            Option.iter
-              (fun args -> stream.args_lifetimes := args :: !(stream.args_lifetimes))
-              args;
-          if Atomic.get stream.destroyed then (
-            if not destroyed_before then Gate.must_synchronize stream.gate;
-            quietly (synchronize_destroyed stream) handle;
-            retain_unsynchronized stream)
+      let finish ~queued =
+        (* First of all: an exception after this must not leave the stream's memory to be freed
+           while the work runs. *)
+        if Atomic.get stream.destroyed then Gate.add_late_work stream.gate;
+        if queued then
+          Option.iter
+            (fun args -> stream.args_lifetimes := args :: !(stream.args_lifetimes))
+            args;
+        if Atomic.get stream.destroyed then (
+          let status = synchronize_destroyed stream handle in
+          quietly (check "hip_stream_synchronize") status;
+          retain_unsynchronized stream)
+      in
+      (* Only a finalizer raises in [finish], and each one just once. *)
+      let rec insist () =
+        try finish ~queued:true
         with exn ->
-          (* Only a finalizer raises here, and each one just once. The work still needs all this. *)
           let bt = Printexc.get_raw_backtrace () in
-          finish ~queued;
+          insist ();
           Printexc.raise_with_backtrace exn bt
       in
-      match call handle with
-      | status ->
-          finish ~queued:(is_success status);
-          status
+      match
+        let status = call handle in
+        finish ~queued:(is_success status);
+        status
+      with
+      | status -> status
       | exception exn ->
-          (* A finalizer's, perhaps after HIP took the work. *)
+          (* HIP may have taken the work. If not, this retains [args] for nothing, until the next
+             synchronization. *)
           let bt = Printexc.get_raw_backtrace () in
-          finish ~queued:true;
+          insist ();
           Printexc.raise_with_backtrace exn bt)
 
 let query_event event =
@@ -730,19 +769,37 @@ let query_event event =
       check "hip_event_query" error;
       false
 
-let release_event event =
-  if not event.is_released then (
-    (* Claim before the FFI can run a finalizer. Publish a refusal before the hook, which
-       can re-enter or raise even on success. *)
-    event.is_released <- true;
+(* Ends one use of the event, and destroys a released one after its last use. *)
+let leave_event event =
+  if Users.is_last_out event.users then
+    let refused () =
+      Atomic.set event.users 1;
+      event.is_released <- false
+    in
+    (* Publish a refusal before the hook, which can re-enter or raise even on success. *)
     match Hip.hip_event_destroy event.event with
     | status ->
-        event.is_released <- is_success status;
-        if event.is_released then event.owner <- None;
+        if is_success status then event.owner <- None else refused ();
         check "hip_event_destroy" status
     | exception exn ->
-        event.is_released <- false;
-        raise exn)
+        refused ();
+        raise exn
+
+let release_event event =
+  if not event.is_released then (
+    (* Claim before the FFI can run a finalizer. *)
+    event.is_released <- true;
+    leave_event event)
+
+(* Runs [call] on the handle of an event that is not released, and [released] otherwise. If a
+   finalizer releases the event during [call], as by destroying its stream, HIP destroys it after
+   [call], and only the hook hears of an error. Every HIP call on a delimited event goes through
+   this, except the one that destroys it. *)
+let hold_event event ~released call =
+  Users.hold event.users
+    ~leave:(fun () -> quietly leave_event event)
+    ~closed:released
+    (fun () -> if event.is_released then released () else call event.event)
 
 (* Unlike CUDA, HIP does not require switching to the event's context before destroying it: the
    runtime tracks the owning device internally. *)
@@ -755,9 +812,10 @@ let release_events ~attempt ~synchronized stream =
          establish completion separately, even if the event's own hook then raises. *)
       let complete = ref false in
       attempt (fun () ->
-          let status = Hip.hip_event_synchronize event.event in
-          complete := is_success status;
-          check "hip_event_synchronize" status);
+          hold_event event ~released:ignore (fun handle ->
+              let status = Hip.hip_event_synchronize handle in
+              complete := is_success status;
+              check "hip_event_synchronize" status));
       if !complete then release_event event else Gc.finalise (finalize release_event) event)
   in
   List.iter (fun event -> attempt (fun () -> release event)) stream.owned_events;
@@ -1310,9 +1368,8 @@ module Stream = struct
        like the arguments [destroy] then retains. Memory that is [unused], because no caller has
        seen it, is idle anyway. *)
   let free_through ?(unused = false) gate ptr =
-    match Gate.hold ~leaving:( @@ ) gate (free_async ptr) with
-    | Some () -> ()
-    | None -> if unused || Gate.is_drained gate then Deviceptr.mem_free ptr
+    Gate.hold ~leaving:( @@ ) gate (free_async ptr) ~closed:(fun () ->
+        if unused || Gate.is_drained gate then Deviceptr.mem_free ptr)
 
   (* Frees on the default stream of the memory's own device, and leaves the current device as it
      was. HIP takes the NULL stream as the current device's: if that is another device, the free
@@ -1345,10 +1402,6 @@ module Stream = struct
 
   let mem_alloc stream ~size_in_bytes =
     let deviceptr = Ctypes.allocate_n hip_deviceptr ~count:1 in
-    let status =
-      with_live_stream ~func:"Stream.mem_alloc" stream
-        (Hip.hip_malloc_async deviceptr (Unsigned.Size_t.of_int size_in_bytes))
-    in
     (* The finalizer must not hold [stream]: a launch makes the stream hold the allocation, and
        neither would ever be collected. *)
     let free = free_on stream in
@@ -1357,6 +1410,10 @@ module Stream = struct
     let rollback =
       if stream == no_stream then Deviceptr.mem_free
       else free_through ~unused:true stream.gate
+    in
+    let status =
+      with_live_stream ~func:"Stream.mem_alloc" stream
+        (Hip.hip_malloc_async deviceptr (Unsigned.Size_t.of_int size_in_bytes))
     in
     Deviceptr.own_allocation "hip_malloc_async" status deviceptr ~rollback free
 
@@ -1412,7 +1469,7 @@ module Stream = struct
         (fun (tot, unr, unf) e ->
           ( tot + 1,
             (if not e.is_released then unr + 1 else unr),
-            if (not e.is_released) && not (query_event e.event) then unf + 1 else unf ))
+            if hold_event e ~released:(fun () -> true) query_event then unf else unf + 1 ))
         (0, 0, 0) stream.owned_events
     in
     keep_alive stream;
@@ -1480,7 +1537,9 @@ module Stream = struct
     if stream != no_stream && Atomic.compare_and_set stream.destroyed false true then
       attempting @@ fun attempt ->
       attempt (fun () ->
-          ignore (Gate.hold stream.gate (synchronize_destroyed stream) : unit option));
+          Gate.hold stream.gate ~closed:ignore (fun handle ->
+              check "hip_stream_synchronize"
+              @@ synchronize_destroyed stream handle));
       release_events ~attempt ~synchronized:(Gate.is_drained stream.gate) stream;
       retain_unsynchronized stream;
       Atomic.decr total_live_streams;
@@ -1687,9 +1746,7 @@ module Delimited_event = struct
   (* A failed stream and event wait can leave the wrapper with its own finalizer. Keep
      that wrapper alive while HIP is using its handle, even on the caller's last use. *)
   let query event =
-    let ready = event.is_released || Event.query event.event in
-    ignore (Sys.opaque_identity event);
-    ready
+    hold_event event ~released:(fun () -> true) Event.query
 
   let record ?blocking_sync ?interprocess stream =
     check_freed ~func:"Delimited_event.record" [ ("stream", stream.destroyed) ];
@@ -1697,20 +1754,20 @@ module Delimited_event = struct
         Event.record event stream;
         (* The recording hook can destroy the stream, which then no longer releases its events. *)
         check_freed ~func:"Delimited_event.record" [ ("stream", stream.destroyed) ];
-        let result = { event; is_released = false; owner = Some (Remember stream) } in
+        let result =
+          { event; users = Users.create (); is_released = false; owner = Some (Remember stream) }
+        in
         stream.owned_events <- result :: stream.owned_events;
         result)
 
   let synchronize event =
-    if not event.is_released then (
-      Event.synchronize event.event;
-      release_event event)
+    hold_event event ~released:ignore Event.synchronize;
+    release_event event
 
   let wait stream event =
-    if not event.is_released then (
-      check_freed ~func:"Delimited_event.wait" [ ("stream", stream.destroyed) ];
-      Event.wait stream event.event);
-    ignore (Sys.opaque_identity event)
+    hold_event event ~released:ignore (fun handle ->
+        check_freed ~func:"Delimited_event.wait" [ ("stream", stream.destroyed) ];
+        Event.wait stream handle)
 
   let is_released event = event.is_released
 end
