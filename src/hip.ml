@@ -752,13 +752,15 @@ let get_ptr_not_managed ~reftyp arr =
    [freed] flag -- so [check_freed] still observes frees -- but carries no finalizer and is never
    returned to callers: the offset is applied at the copy and does not escape as a public,
    separately-freeable [Deviceptr.t]. Callers must keep the original value alive across the HIP
-   call; the [memcpy_*_impl] helpers do so for the synchronous path via [Sys.opaque_identity]. *)
+   call; the [memcpy_*_impl] helpers do so via [Sys.opaque_identity]. *)
 let offset_deviceptr dp offset =
   if offset = 0 then dp
   else
     let (Deviceptr { ptr; freed }) = dp in
     Deviceptr { ptr = Unsigned.UInt64.add ptr (Unsigned.UInt64.of_int offset); freed }
 
+(* [memcpy] must make the driver call before it returns, not when it is given a further argument:
+   what the copy uses is kept alive only until then. *)
 let memcpy_H_to_D_impl ?host_offset ?length ?(dst_offset = 0) ~dst ~src memcpy =
   let full_size = Bigarray.Genarray.size_in_bytes src in
   let elem_bytes = Bigarray.kind_size_in_bytes @@ Bigarray.Genarray.kind src in
@@ -778,12 +780,13 @@ let memcpy_H_to_D_impl ?host_offset ?length ?(dst_offset = 0) ~dst ~src memcpy =
         let host = get_ptr_not_managed ~reftyp:uint8_t src in
         coerce (ptr uint8_t) (ptr void) @@ (host +@ (offset * elem_bytes))
   in
-  let result = memcpy ~dst:(offset_deviceptr dst dst_offset) ~src:host ~size_in_bytes in
-  (* Keep the owning [dst] reachable across the synchronous copy: a non-zero [dst_offset] hands the
+  let () = memcpy ~dst:(offset_deviceptr dst dst_offset) ~src:host ~size_in_bytes in
+  (* Keep the owning [dst] reachable across the driver call: a non-zero [dst_offset] hands the
      callback a finalizer-less wrapper that shares only [dst]'s [freed] flag, so without this the
-     GC could finalize and [hipFree] the original allocation mid-copy. *)
+     GC could finalize and [hipFree] the original allocation before the call returns. *)
   ignore (Sys.opaque_identity dst : deviceptr);
-  result
+  (* [host] is a bare address, which does not keep the bigarray's memory. *)
+  ignore (Sys.opaque_identity src : _ Bigarray.Genarray.t)
 
 let memcpy_D_to_H_impl ?host_offset ?length ?(src_offset = 0) ~dst ~src memcpy =
   let full_size = Bigarray.Genarray.size_in_bytes dst in
@@ -805,10 +808,10 @@ let memcpy_D_to_H_impl ?host_offset ?length ?(src_offset = 0) ~dst ~src memcpy =
         let host = host +@ (offset * elem_bytes) in
         coerce (ptr uint8_t) (ptr void) host
   in
-  let result = memcpy ~dst:host ~src:(offset_deviceptr src src_offset) ~size_in_bytes in
-  (* Keep the owning [src] reachable across the synchronous copy; see [memcpy_H_to_D_impl]. *)
+  let () = memcpy ~dst:host ~src:(offset_deviceptr src src_offset) ~size_in_bytes in
+  (* Keep both ends reachable across the driver call; see [memcpy_H_to_D_impl]. *)
   ignore (Sys.opaque_identity src : deviceptr);
-  result
+  ignore (Sys.opaque_identity dst : _ Bigarray.Genarray.t)
 
 let get_size_in_bytes ?kind ?length ?size_in_bytes provenance =
   match (size_in_bytes, kind, length) with
@@ -1234,8 +1237,9 @@ module Stream = struct
          (live_stream ~func:"Stream.memcpy_H_to_D" stream);
     keep_alive stream
 
-  let memcpy_H_to_D ?host_offset ?length ?dst_offset ~dst ~src =
-    memcpy_H_to_D_impl ?host_offset ?length ?dst_offset ~dst ~src memcpy_H_to_D_unsafe
+  let memcpy_H_to_D ?host_offset ?length ?dst_offset ~dst ~src stream =
+    memcpy_H_to_D_impl ?host_offset ?length ?dst_offset ~dst ~src (fun ~dst ~src ~size_in_bytes ->
+        memcpy_H_to_D_unsafe ~dst ~src ~size_in_bytes stream)
 
   type size_t = Unsigned.size_t
 
@@ -1445,8 +1449,9 @@ module Stream = struct
          (live_stream ~func:"Stream.memcpy_D_to_H" stream);
     keep_alive stream
 
-  let memcpy_D_to_H ?host_offset ?length ?src_offset ~dst ~src =
-    memcpy_D_to_H_impl ?host_offset ?length ?src_offset ~dst ~src memcpy_D_to_H_unsafe
+  let memcpy_D_to_H ?host_offset ?length ?src_offset ~dst ~src stream =
+    memcpy_D_to_H_impl ?host_offset ?length ?src_offset ~dst ~src (fun ~dst ~src ~size_in_bytes ->
+        memcpy_D_to_H_unsafe ~dst ~src ~size_in_bytes stream)
 
   let memcpy_D_to_D ?kind ?length ?size_in_bytes ?(dst_offset = 0) ?(src_offset = 0)
       ~dst:(Deviceptr { ptr = dst; freed = dst_freed })
