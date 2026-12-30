@@ -18,6 +18,10 @@
   not be called during a graph capture. HIP then crashes the process instead of returning an error,
   with every ROCm version tried, from 6.4.0 to 7.2.4 (#12).
 
+- The documentation of `Context.create` now says that the garbage collector, too, can remove an entry
+  of the caller's from the context stack when it destroys such a context, on whichever thread it
+  runs. `Context.get_primary` does not have this problem (#24).
+
 - The documentation of `Device.primary_ctx_reset` and `Device.primary_ctx_release` now says that they
   have no effect on the AMD platform. It said that the reset and the last release destroy what the
   primary context holds (#28).
