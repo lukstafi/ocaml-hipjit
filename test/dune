@@ -185,3 +185,14 @@
   (pipe-stdout
    (run %{test})
    (run ./filter_output.exe))))
+
+(test
+ (name test_capture_releases)
+ (modules test_capture_releases)
+ (enabled_if
+  (<> %{env:HIPJIT_NO_GPU=false} true))
+ (libraries hip hiprtc sexplib0 threads.posix)
+ (action
+  (pipe-stdout
+   (run %{test})
+   (run ./filter_output.exe))))

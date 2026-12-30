@@ -21,7 +21,7 @@ let refuse capture message free ptr =
   Graph.begin_capture capture;
   let refusal = expect_refusal message (fun () -> free ptr) in
   end_capture capture;
-  (* Keep the finalizer from retrying before capture ends. *)
+  (* Keep the finalizer from retrying when the capture ends. *)
   ignore (Sys.opaque_identity ptr);
   refusal
 
@@ -63,8 +63,8 @@ let test_finalizer capture message alloc free =
       ignore (refuse capture message free (alloc ()));
       Gc.full_major ());
   if !calls <> [ true; false ] then failwith (message ^ " expected one successful finalizer retry");
-  (* Make the explicit free the last use. Its hook must still see a live wrapper.
-     A second finalizer saves the handle for cleanup after both refusals. *)
+  (* Make the explicit free the last use. Its hook must still see a live wrapper, which a second
+     finalizer reports. The binding's finalizer then waits for the end of the capture. *)
   let saved = ref None in
   let drop () =
     let ptr = alloc () in
@@ -81,12 +81,13 @@ let test_finalizer capture message alloc free =
   calls := [];
   with_hook collect_in_hook (fun () ->
       ignore (expect_refusal message drop);
-      Gc.full_major ());
-  end_capture capture;
-  if !calls <> [ false; false ] then failwith (message ^ " expected one refused finalizer retry");
-  let ptr = Option.get !saved in
-  if Deviceptr.is_freed ptr then failwith (message ^ " finalizer refusal kept the flag set");
-  free ptr
+      Gc.full_major ();
+      let ptr = Option.get !saved in
+      if !calls <> [ false ] || Deviceptr.is_freed ptr then
+        failwith (message ^ " finalizer did not wait for the capture");
+      end_capture capture;
+      if !calls <> [ true; false ] || not (Deviceptr.is_freed ptr) then
+        failwith (message ^ " expected the finalizer to free after the capture"))
 
 let () =
   init ();

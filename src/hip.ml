@@ -35,8 +35,43 @@ let library_available () = Hipjit_loader.available Hip_ffi.C.library
 let check_freed ~func args =
   List.iter (fun (arg, freed) -> if Atomic.get freed then raise @@ Use_after_free { func; arg }) args
 
-(* A driver or hook exception escaping a finalizer would surface at an unrelated allocation. *)
-let finalize cleanup value = try cleanup value with _ -> ()
+let quietly cleanup value = try cleanup value with _ -> ()
+
+let rec prepend list item =
+  let old = Atomic.get list in
+  if not (Atomic.compare_and_set list old (item :: old)) then prepend list item
+
+(* The captures that [Graph.begin_capture] started and that have not ended, on any thread and in any
+   mode, plus the attempts to start one that HIP has not answered. Captures started by other code are
+   unknown here. *)
+let open_captures = Atomic.make 0
+
+(* The releases that wait for [open_captures] to reach zero, latest first. *)
+let held_releases = Atomic.make []
+
+let run_held_releases () =
+  List.iter (fun release -> release ()) @@ List.rev @@ Atomic.exchange held_releases []
+
+let retire_captures count =
+  if count > 0 && Atomic.fetch_and_add open_captures (-count) = count then run_held_releases ()
+
+(* A finalizer's release. A driver or hook exception escaping it would surface at an unrelated
+   allocation.
+
+   During a capture HIP refuses to unload a module, free memory or synchronize a stream, which can
+   also invalidate the capture, and a finalizer has no second attempt, so the release waits. It waits
+   for captures of every mode and thread: whichever thread is capturing on the device, in whichever
+   mode, ROCm 7.1 refuses [hipFreeAsync] on another stream, crashes in it on the default stream, and
+   records it into the graph on the capturing stream.
+
+   [cleanup] can run on another thread than the one that collected [value], with another current
+   device and context stack, so it must depend on neither. *)
+let rec finalize cleanup value =
+  if Atomic.get open_captures = 0 then quietly cleanup value
+  else (
+    prepend held_releases (fun () -> finalize cleanup value);
+    (* The last capture can have ended on another thread before this release was in the list. *)
+    if Atomic.get open_captures = 0 then run_held_releases ())
 
 (* Finishes a constructor after its driver call: runs the call's hook, then [own], which wraps the
    handle and registers its finalizer. Until [own] returns nobody else can release what the driver
@@ -51,7 +86,7 @@ let own_created message status ~release own =
     own ()
   with exn ->
     let bt = Printexc.get_raw_backtrace () in
-    if is_success status then finalize release ();
+    if is_success status then quietly release ();
     ignore (Sys.opaque_identity own : unit -> _);
     Printexc.raise_with_backtrace exn bt
 
@@ -484,6 +519,9 @@ type stream_gate = {
   mutable drained : bool;
       (* The stream's work completed before its handle was given up. Written before the stream's
          own exit from [users], so whoever finds no users left reads the final value. *)
+  captures : int Atomic.t;
+      (* How many of [open_captures] end with the stream: the begins that HIP accepted on it, less
+         the ends. A stream that joined another one's capture through an event has none. *)
 }
 
 type stream = {
@@ -576,7 +614,7 @@ let no_stream =
     owned_events = [];
     stream = Ctypes.(coerce (ptr void) hip_stream null);
     destroyed = Atomic.make false;
-    gate = { users = Atomic.make 1; drained = false };
+    gate = { users = Atomic.make 1; drained = false; captures = Atomic.make 0 };
     capture_baseline = None;
   }
 
@@ -630,7 +668,9 @@ module Context = struct
       ~release:(fun () -> destroy !@ctx)
       (fun () ->
         let ctx = !@ctx in
-        Stdlib.Gc.finalise (finalize destroy) ctx;
+        (* Not held during a capture: HIP allows it then, and it can pop the context stack of the
+           thread that runs it. *)
+        Stdlib.Gc.finalise (quietly destroy) ctx;
         ctx)
 
   let get_device () =
@@ -662,7 +702,7 @@ module Context = struct
       ~release:(fun () -> Device.primary_ctx_release device)
       (fun () ->
         let ctx = !@ctx in
-        Stdlib.Gc.finalise (finalize (fun _ -> Device.primary_ctx_release device)) ctx;
+        Stdlib.Gc.finalise (quietly (fun _ -> Device.primary_ctx_release device)) ctx;
         ctx)
 
   (* Synchronizes the current device (HIP deprecates [hipCtxSynchronize]; for primary-context usage
@@ -812,15 +852,22 @@ module Deviceptr = struct
       check_free handle "hip_free" @@ Hip.hip_free @@ voidp_of_memptr ptr
 
   (* [own_created] for memory that its finalizer frees with [free]. A rollback frees it with
-     [rollback], through a wrapper whose finalizer retries a free that the driver refuses. *)
-  let own_allocation message status deviceptr ~rollback free =
+     [rollback], through a wrapper whose finalizer retries a free that the driver refuses. [report]
+     runs the hook of an earlier call, before the memory is returned or rolled back. *)
+  let own_allocation ?(report = ignore) message status deviceptr ~rollback free =
     let own free () =
       let ptr = memptr_of_voidp Ctypes.(!@deviceptr) in
       let result = Deviceptr { ptr; freed = Atomic.make false } in
       Gc.finalise (finalize free) result;
       result
     in
-    own_created message status ~release:(fun () -> rollback (own rollback ())) (own free)
+    own_created message status
+      ~release:(fun () ->
+        quietly report ();
+        rollback (own rollback ()))
+      (fun () ->
+        report ();
+        own free ())
 
   let mem_alloc ~size_in_bytes =
     let deviceptr = Ctypes.allocate_n hip_deviceptr ~count:1 in
@@ -1082,8 +1129,11 @@ module Stream = struct
     users > 0 && (Atomic.compare_and_set gate.users users (users + 1) || enter gate)
 
   let leave gate hip_stream =
-    if Atomic.fetch_and_add gate.users (-1) = 1 then
-      check "hip_stream_destroy" @@ Hip.hip_stream_destroy hip_stream
+    if Atomic.fetch_and_add gate.users (-1) = 1 then (
+      let status = Hip.hip_stream_destroy hip_stream in
+      (* Also after a refusal: nobody can end the capture of a stream that is marked destroyed. *)
+      retire_captures (Atomic.exchange gate.captures 0);
+      check "hip_stream_destroy" status)
 
   (* Frees memory that was used on a stream, by an explicit [mem_free] or by the allocation's
      finalizer. The stream may be destroyed already (OCaml promises no order between the two
@@ -1103,7 +1153,8 @@ module Stream = struct
       | () -> leave gate hip_stream
       | exception exn ->
           let bt = Printexc.get_raw_backtrace () in
-          finalize (leave gate) hip_stream;
+          (* Not held: destroying the stream can be what ends the capture. *)
+          quietly (leave gate) hip_stream;
           Printexc.raise_with_backtrace exn bt)
     else if unused || gate.drained then Deviceptr.mem_free ptr
 
@@ -1111,8 +1162,40 @@ module Stream = struct
     free_through stream.stream stream.gate ptr;
     keep_alive stream
 
+  (* Runs a finalizer's [free] with device [ordinal] current, then makes the previous device current
+     again. The hook can change the current device, so it hears of the other calls only after the
+     free. A hook that runs in another finalizer meanwhile must leave the device as it found it. *)
+  let on_device ordinal free =
+    let open Ctypes in
+    let report message status = quietly (check message) status in
+    let previous = allocate int 0 in
+    let queried = Hip.hip_get_device previous in
+    if not (is_success queried) then report "hip_get_device" queried
+    else
+      let switched = Hip.hip_set_device ordinal in
+      Fun.protect
+        ~finally:(fun () ->
+          let restored = Hip.hip_set_device !@previous in
+          report "hip_get_device" queried;
+          report "hip_set_device" switched;
+          report "hip_set_device" restored)
+        (fun () -> if is_success switched then free ())
+
   let mem_alloc stream ~size_in_bytes =
     let deviceptr = Ctypes.allocate_n hip_deviceptr ~count:1 in
+    (* The default stream is the current device's. The hook hears of the query only after the
+       allocation, since it can change the device. *)
+    let device = Ctypes.(allocate int 0) in
+    let unreported = ref None in
+    let report () =
+      let query = !unreported in
+      unreported := None;
+      Option.iter (check "hip_get_device") query
+    in
+    if stream == no_stream then (
+      let queried = Hip.hip_get_device device in
+      unreported := Some queried;
+      if not (is_success queried) then report ());
     let status =
       Hip.hip_malloc_async deviceptr (Unsigned.Size_t.of_int size_in_bytes)
         (live_stream ~func:"Stream.mem_alloc" stream)
@@ -1120,6 +1203,12 @@ module Stream = struct
     (* The finalizer must not hold [stream]: a launch makes the stream hold the allocation, and
        neither would ever be collected. *)
     let free = free_through stream.stream stream.gate in
+    let free =
+      if stream == no_stream then
+        let ordinal = Ctypes.(!@device) in
+        fun ptr -> on_device ordinal (fun () -> free ptr)
+      else free
+    in
     (* The hook can have destroyed [stream]. [no_stream] is the default stream of whichever device
        is current, which the hook can change, so there [hipFree] finds the device from the
        pointer. *)
@@ -1127,7 +1216,8 @@ module Stream = struct
       if stream == no_stream then Deviceptr.mem_free
       else free_through ~unused:true stream.stream stream.gate
     in
-    Deviceptr.own_allocation "hip_malloc_async" status deviceptr ~rollback free
+    if not (is_success status) then quietly report ();
+    Deviceptr.own_allocation ~report "hip_malloc_async" status deviceptr ~rollback free
 
   let memcpy_H_to_D_unsafe ~dst:(Deviceptr { ptr = dst; freed }) ~(src : unit Ctypes.ptr)
       ~size_in_bytes stream =
@@ -1247,10 +1337,6 @@ module Stream = struct
      we have no completion fence, and the stream itself may already be in its finalizer. *)
   let unsynchronized = Atomic.make []
 
-  let rec retain args =
-    let old = Atomic.get unsynchronized in
-    if not (Atomic.compare_and_set unsynchronized old (args :: old)) then retain args
-
   (* Idempotent, because it is both part of the public API and a GC finalizer: only the first
      call destroys the stream. The NULL stream was never created, and must stay usable. *)
   let destroy stream =
@@ -1270,7 +1356,8 @@ module Stream = struct
             stream.args_lifetimes := []);
           check "hip_stream_synchronize" status);
       release_events ~attempt ~synchronized:!synchronized stream;
-      if !(stream.args_lifetimes) <> [] then retain !(stream.args_lifetimes);
+      if !(stream.args_lifetimes) <> [] then
+        prepend unsynchronized !(stream.args_lifetimes);
       Atomic.decr total_live_streams;
       attempt (fun () -> leave stream.gate stream.stream);
       match !first_error with None -> () | Some (exn, bt) -> Printexc.raise_with_backtrace exn bt)
@@ -1292,7 +1379,7 @@ module Stream = struct
         owned_events = [];
         stream = !@stream;
         destroyed = Atomic.make false;
-        gate = { users = Atomic.make 1; drained = false };
+        gate = { users = Atomic.make 1; drained = false; captures = Atomic.make 0 };
         capture_baseline = None;
       }
     in
@@ -1304,7 +1391,10 @@ module Stream = struct
            graph or allocation finalizer can run first when both become unreachable together. *)
         Stdlib.Gc.finalise
           (fun stream ->
-            finalize destroy stream;
+            (* Nobody can end the capture of an unreachable stream, so waiting for it would never
+               finish. ROCm 7.1 lets the destruction end it, and spares other captures. *)
+            if Atomic.get stream.gate.captures > 0 then quietly destroy stream
+            else finalize destroy stream;
             ignore (Sys.opaque_identity args_lifetimes))
           stream;
         stream)
@@ -1544,9 +1634,18 @@ module Graph = struct
     | RELAXED -> HIP_STREAM_CAPTURE_MODE_RELAXED
 
   let begin_capture ?(mode = GLOBAL) stream =
-    check "hip_stream_begin_capture"
-    @@ Hip.hip_stream_begin_capture (live_stream ~func:"Graph.begin_capture" stream)
-         (hip_of_capture_mode mode);
+    let hip_stream = live_stream ~func:"Graph.begin_capture" stream in
+    (* Each attempt counts by itself, and before the driver call, after which a finalizer can already
+       do harm. So overlapping calls on one stream add up in any order. *)
+    Atomic.incr open_captures;
+    let began = ref false in
+    Fun.protect
+      ~finally:(fun () -> if not !began then retire_captures 1)
+      (fun () ->
+        let status = Hip.hip_stream_begin_capture hip_stream (hip_of_capture_mode mode) in
+        began := is_success status;
+        if !began then Atomic.incr stream.gate.captures;
+        check "hip_stream_begin_capture" status);
     stream.capture_baseline <- Some !(stream.args_lifetimes)
 
   (* Idempotent, because destroys are both part of the public API and GC finalizers. *)
@@ -1568,6 +1667,14 @@ module Graph = struct
     (* Read before the hook runs: it can synchronize the stream, which drops these records. Read
        after the call, so that the stream is not finalized during it. *)
     let records = !(stream.args_lifetimes) in
+    (match status with
+    | HIP_SUCCESS | HIP_ERROR_STREAM_CAPTURE_INVALIDATED | HIP_ERROR_STREAM_CAPTURE_UNJOINED ->
+        Atomic.decr stream.gate.captures;
+        retire_captures 1
+    | _ ->
+        (* No capture ended: the stream has none, joined another stream's, or began it on another
+           thread. *)
+        ());
     own_created "hip_stream_end_capture" status
       ~release:(fun () -> check "hip_graph_destroy" @@ Hip.hip_graph_destroy !@graph)
       (fun () ->

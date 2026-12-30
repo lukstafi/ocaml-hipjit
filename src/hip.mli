@@ -14,6 +14,9 @@
     Do not call {!Device.primary_ctx_release} for a reference from {!Context.get_primary}.
     Its finalizer always attempts the release.
 
+    While a graph capture begun by {!Graph.begin_capture} is open, on any thread and in any mode,
+    most finalizers' releases wait: see {!Graph.begin_capture}.
+
     Differences from `cudajit` worth knowing:
     - Device pointers are [void*] on the AMD platform; {!Deviceptr.t} still supports byte-offset
       arithmetic.
@@ -79,7 +82,12 @@ val hip_call_hook : (message:string -> status:result -> unit) option ref
     keeps its effect when the hook raises.
 
     The hook can also change the current device. These releases neither depend on it nor change
-    it. *)
+    it. But a hook that runs inside a finalizer must leave the current device as it found it: a
+    finalizer can run at any allocation, also between a change of the device and the call that the
+    change is for.
+
+    The queries and switches of the current device that memory on {!Stream.no_stream} needs (see
+    {!Stream.mem_alloc}) are reported only after that memory is allocated or freed. *)
 
 val init : ?flags:int -> unit -> unit
 (** Must be called before any other function. [flags] must be [0]. See
@@ -589,6 +597,9 @@ module Stream : sig
       {!Device.attributes.memory_pools_supported}. The finalizer attempts a stream-ordered free
       and ignores exceptions as in {!Deviceptr.mem_alloc}.
 
+      On {!no_stream} the finalizer frees with the device current that was current at the allocation,
+      whose default stream orders the free, and then makes the previous device current again.
+
       The allocation does not keep the stream alive. A stream dropped after a launch is finalized
       (see {!create}), which releases the launch's arguments to be collected in turn. Once the
       driver has destroyed the stream (see {!destroy}), the allocation's finalizer uses [hipFree].
@@ -791,12 +802,30 @@ module Graph : sig
 
   val begin_capture : ?mode:capture_mode -> Stream.t -> unit
   (** Starts capturing work submitted to the (non-default) stream instead of executing it. [mode]
-      defaults to [GLOBAL]. *)
+      defaults to [GLOBAL].
+
+      HIP refuses many releases during a capture, and some of them invalidate it. So what the
+      garbage collector finalizes while a capture is open, on any thread and in any mode, is
+      released when the last open capture ends, by the call that ends it: {!end_capture}, also when
+      it raises, or {!Stream.destroy} of the capturing stream. Collecting a capturing stream
+      destroys it at once, which ends its capture. Contexts are released at once too: HIP allows
+      that during a capture. If the process exits during a capture, what
+      waits is left to the exit, like every value that is still alive then.
+
+      This covers neither of the following:
+      - Captures started by other code, not through this function, and a finalizer's release that
+        another thread is already running when the capture begins.
+      - Explicit releases, such as {!Deviceptr.mem_free}, and the releases that {!hip_call_hook}
+        describes. They reach HIP during a capture too, and HIP can refuse them. *)
 
   val end_capture : Stream.t -> t
   (** Ends the capture begun by {!begin_capture} and returns the captured graph. Raises
       [Hip_error] if the capture was invalidated. The graph value is finalized using
       [hipGraphDestroy]; it can also be released eagerly with {!destroy}.
+
+      A capture that must end on the thread that began it goes on when another thread's call raises.
+      An invalidated capture ends, but ROCm 7.1 then refuses further work on its stream, including
+      the stream-ordered frees of the stream's own allocations.
 
       If {!hip_call_hook} raises after the driver ended the capture, the graph is destroyed and the
       stream is no longer capturing: it can be used, or captured again. *)

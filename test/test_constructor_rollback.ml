@@ -296,7 +296,11 @@ let test_pool_allocations stream =
       with_hook hook (fun () -> Stream.mem_free doomed first));
   (* A [hipFreeAsync] would go to the default stream of the device that the hook left current. *)
   rolls_back "Stream.mem_alloc on the default stream" ~call:"hip_malloc_async"
-    ~expected:[ "hip_free" ] (fun () -> Stream.mem_alloc Stream.no_stream ~size_in_bytes)
+    ~expected:[ "hip_get_device"; "hip_free" ]
+    (fun () -> Stream.mem_alloc Stream.no_stream ~size_in_bytes);
+  rolls_back "Stream.mem_alloc on the default stream, when the device query's hook raises"
+    ~call:"hip_get_device" ~expected:[ "hip_free" ]
+    (fun () -> Stream.mem_alloc Stream.no_stream ~size_in_bytes)
 
 (* While a stream is capturing, HIP refuses [hipFree]. The capture ends in the refusal's hook,
    before a finalizer can use up its only retry. *)
