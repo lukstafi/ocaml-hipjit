@@ -66,7 +66,10 @@ Bindings to AMD HIP (`amdhip64`) and hiprtc, deliberately mirroring
 - A finalizer's release goes through `finalize`, which holds it while `open_captures` is not zero: HIP
   refuses most releases during a graph capture, and ROCm 7.1 refuses `hipFreeAsync` whichever thread
   captures in whichever mode. `retire_captures` runs what is held; every way out of a capture must
-  reach it (`Graph.end_capture`, or `Stream.leave` once the driver destroyed the stream). A capturing
+  reach it (`Graph.end_capture`, or `Stream.leave` once the driver destroyed the stream), and only one
+  may count a capture off: a finalizer can destroy the stream between HIP's answer and its counting,
+  so a begin or an end counts through `count_capture` and `uncount_capture`, which leave to
+  `Stream.leave` what it has taken off. A capturing
   stream's own finalizer is never held, since only it can still end that capture. A held release can
   run on another thread, so it must not depend on the current device (default stream memory uses
   `Stream.free_on_default_stream`) or context stack (context finalizers use `quietly`, which holds

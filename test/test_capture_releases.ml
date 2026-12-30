@@ -258,6 +258,56 @@ let () =
       else (
         values := [];
         collect ()));
+  (* The stream is destroyed at any point of a begin or an end after HIP's answer. The capture is
+     counted off once all the same: the next one holds the release, and its end makes it. *)
+  let ends stream =
+    match Graph.end_capture stream with
+    | graph ->
+        Graph.destroy graph;
+        true
+    | exception (Hip_error _ | Use_after_free _) -> false
+  in
+  (* Whether HIP has begun or ended the capture shows in its answer to a synchronization, which it
+     refuses while the stream is capturing. Before that the stream must stay: the overlapped call
+     would pass the destroyed handle to HIP. *)
+  let destroy_if ~capturing stream =
+    let is_capturing =
+      match Stream.synchronize stream with () -> false | exception Hip_error _ -> true
+    in
+    is_capturing = capturing
+    && (
+      (try Stream.destroy stream with Hip_error _ -> ());
+      true)
+  in
+  let other = new_stream () in
+  List.iter
+    (fun (label, nested, begin_and_end) ->
+      let stream = ref other in
+      overlapping label memory
+        ~nested:(fun () -> nested !stream)
+        (fun ~overlap () ->
+          stream := new_stream ();
+          begin_and_end ~overlap !stream;
+          calls := [];
+          Graph.begin_capture other;
+          collect_during_capture ();
+          end_capture other))
+    (let overlap_begin ~overlap stream =
+       ignore (overlap (fun () -> Graph.begin_capture stream));
+       ignore (ends stream)
+     and overlap_end ~overlap stream =
+       Graph.begin_capture stream;
+       ignore (overlap (fun () -> ignore (ends stream)))
+     in
+     [
+       ( "end overlapped by the stream's destruction",
+         destroy_if ~capturing:false,
+         overlap_end );
+       ("begin overlapped by the stream's destruction", destroy_if ~capturing:true, overlap_begin);
+       ( "begin overlapped by an end and the stream's destruction",
+         (fun stream -> ends stream && destroy_if ~capturing:false stream),
+         overlap_begin );
+     ]);
   (* Destroying a context can pop the context stack of the thread, so it does not move to another
      one, and HIP allows it. *)
   let context =

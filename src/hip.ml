@@ -534,9 +534,25 @@ type stream_gate = {
       (* The stream's work completed before its handle was given up. Written before the stream's
          own exit from [users], so whoever finds no users left reads the final value. *)
   captures : int Atomic.t;
-      (* How many of [open_captures] end with the stream: the begins that HIP accepted on it, less
-         the ends. A stream that joined another one's capture through an event has none. *)
+      (* How many of [open_captures] end with the stream: the begins on it that HIP accepted or has
+         not answered, less the ends. A stream that joined another one's capture through an event has
+         none. Negative once [Stream.leave] has destroyed the handle and taken them off
+         [open_captures]. *)
 }
+
+(* Far enough below zero that the counting of begins and ends that were under way stays there. *)
+let captures_retired = min_int / 2
+
+(* Counts an attempt to begin a capture. It comes before the driver call, after which a finalizer can
+   already do harm, or end the capture. *)
+let count_capture gate =
+  Atomic.incr open_captures;
+  if Atomic.fetch_and_add gate.captures 1 < 0 then retire_captures 1
+
+(* Takes off a capture that HIP ended or refused to begin, unless the stream's destruction, by a
+   finalizer or another thread since HIP's answer, has already done so. *)
+let uncount_capture gate =
+  if Atomic.fetch_and_add gate.captures (-1) > 0 then retire_captures 1
 
 type stream = {
   args_lifetimes : (lifetime list ref[@sexp.opaque]);
@@ -1162,7 +1178,7 @@ module Stream = struct
     if Atomic.fetch_and_add gate.users (-1) = 1 then (
       let status = Hip.hip_stream_destroy hip_stream in
       (* Also after a refusal: nobody can end the capture of a stream that is marked destroyed. *)
-      retire_captures (Atomic.exchange gate.captures 0);
+      retire_captures (Atomic.exchange gate.captures captures_retired);
       check "hip_stream_destroy" status)
 
   (* Frees memory that was used on a stream, by an explicit [mem_free] or by the allocation's
@@ -1657,16 +1673,14 @@ module Graph = struct
 
   let begin_capture ?(mode = GLOBAL) stream =
     let hip_stream = live_stream ~func:"Graph.begin_capture" stream in
-    (* Each attempt counts by itself, and before the driver call, after which a finalizer can already
-       do harm. So overlapping calls on one stream add up in any order. *)
-    Atomic.incr open_captures;
+    (* Each attempt counts by itself, so overlapping calls on one stream add up in any order. *)
+    count_capture stream.gate;
     let began = ref false in
     Fun.protect
-      ~finally:(fun () -> if not !began then retire_captures 1)
+      ~finally:(fun () -> if not !began then uncount_capture stream.gate)
       (fun () ->
         let status = Hip.hip_stream_begin_capture hip_stream (hip_of_capture_mode mode) in
         began := is_success status;
-        if !began then Atomic.incr stream.gate.captures;
         check "hip_stream_begin_capture" status);
     stream.capture_baseline <- Some !(stream.args_lifetimes)
 
@@ -1692,8 +1706,7 @@ module Graph = struct
     let records = !(stream.args_lifetimes) in
     (match status with
     | HIP_SUCCESS | HIP_ERROR_STREAM_CAPTURE_INVALIDATED | HIP_ERROR_STREAM_CAPTURE_UNJOINED ->
-        Atomic.decr stream.gate.captures;
-        retire_captures 1
+        uncount_capture stream.gate
     | _ ->
         (* No capture ended: the stream has none, joined another stream's, or began it on another
            thread. *)
