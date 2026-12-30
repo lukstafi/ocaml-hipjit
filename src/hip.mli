@@ -304,15 +304,15 @@ module Context : sig
       Creating the context also pushes it on the thread's context stack. The context is destroyed
       when it is garbage-collected, or at once if {!hip_call_hook} raises after the creation. HIP
       has one context per device, and destroying it pops the top of the stack if that is the same
-      device's context, whoever pushed it. So the caller's stack can change in three cases:
+      device's context, whoever pushed it. So the caller's stack can change. In particular:
       - The garbage collector destroys the context at an arbitrary time, and on the stack of
         whichever thread runs the finalizer. An entry of that thread's for the same device is popped
         when it is on top, for example if the context itself was already popped. If another device's
         context is on top, nothing is popped, and the context's own entry stays if it is still there.
       - If the hook popped the new context and raises, an entry of the caller's for the same device
         is popped too when it is on top.
-      - If the hook pushed another device's context and raises, the new context stays on the stack
-        below it.
+      - If the hook raises and leaves another device's context above the new one, the new context
+        stays on the stack below it.
 
       If the hook raises but left the stack alone, the stack is as before the call.
 
