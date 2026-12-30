@@ -242,6 +242,10 @@ compile), then with the SDK directory moved away (must start; hiprtc raises `Lib
   finalizer made reachable again meanwhile is as good as new. A new finalized type goes on its list.
   Also that the streams of an invalidated or unjoined capture are usable afterwards, and that
   `Stream.destroy` is complete when an exception comes at any of its allocations.
+- `test/test_capture_queries` (GPU): what each call that asks about a stream or an event, or waits
+  for it, does to an open capture, by mode, thread and stream. Its golden is HIP's behavior, not
+  ours: if it differs on a new ROCm, change the list at `Graph.begin_capture` in `hip.mli` with it. A
+  new such call goes on its list.
 - `test/test_primary_ctx_reset` (GPU): values of every kind survive `Device.primary_ctx_reset` and
   the last `Device.primary_ctx_release`, and their clean-ups reach HIP and spare newer memory: by
   finalizers, except for the delimited event and the stream, which are released explicitly. If it
