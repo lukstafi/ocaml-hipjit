@@ -9,7 +9,7 @@
 
 /* Read and set by the test. */
 int stub_frees = 0;           /* accepted by hipFreeAsync */
-int stub_misplaced_frees = 0; /* of these, not on the default stream of the memory's device */
+int stub_misplaced_frees = 0; /* not on the default stream of the memory's device, even if refused */
 int stub_refuse_frees = 0;    /* whether hipFreeAsync refuses */
 
 static int current = 0;
@@ -59,9 +59,9 @@ hipError_t hipPointerGetAttribute(void *data, hipPointer_attribute attribute, hi
 }
 
 hipError_t hipFreeAsync(void *ptr, hipStream_t stream) {
-  if (stub_refuse_frees) return hipErrorInvalidValue;
-  stub_frees++;
   if (stream != NULL || (ptr != NULL && owner[(char *)ptr - arena] != current))
     stub_misplaced_frees++;
+  if (stub_refuse_frees) return hipErrorInvalidValue;
+  stub_frees++;
   return hipSuccess;
 }
