@@ -1180,9 +1180,11 @@ module Stream = struct
     in
     (* The finalizer must not hold [stream]: a launch makes the stream hold the allocation, and
        neither would ever be collected. *)
-    let free ptr =
-      let free () = free_through stream.stream stream.gate ptr in
-      match default_of with None -> free () | Some device -> on_device device free
+    let free = free_through stream.stream stream.gate in
+    let free =
+      match default_of with
+      | None -> free
+      | Some device -> fun ptr -> on_device device (fun () -> free ptr)
     in
     (* The hook can have destroyed [stream]. [no_stream] is the default stream of whichever device
        is current, which the hook can change, so there [hipFree] finds the device from the
