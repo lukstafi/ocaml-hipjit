@@ -182,6 +182,12 @@ compile), then with the SDK directory moved away (must start; hiprtc raises `Lib
   its `R0600` symbol on HIP 6+.
 - `test_no_device/loader_search`: the loader's search order and failure on a fake library (empty
   files under a `HIP_PATH` the test sets). `sdk_probe`: both libraries found, a header-free compile.
+- `test_no_device/two_devices` (Linux): frees on the default stream while another device than the
+  memory's is current, on a stub HIP runtime with two devices (`two_devices_hip.c`), which the loader
+  finds through `HIP_PATH`. No machine of ours has two AMD GPUs, so only this test shows that a free
+  reaches the right device's stream. The stub has the functions that this test calls and is no
+  general fake of HIP: do not grow it for other tests. A change to which HIP functions such a free or
+  allocation calls has to be made in the stub too.
 - `test/`: GPU tests, skipped when `HIPJIT_NO_GPU=true`. Run rules pipe through
   `filter_output.exe` to drop the `HIP Library Path:` banner that `amdhip64_*.dll` prints to stdout
   on load; they set no PATH (the loader finds the SDK).

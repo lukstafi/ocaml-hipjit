@@ -132,3 +132,32 @@
  (name launch_sizes)
  (modules launch_sizes hip_for_test)
  (libraries hip))
+
+; Frees with two devices, on a stub HIP runtime. Linux only: Windows looks for the HIP runtime in
+; the system's directories first, so there HIP_PATH would not select the stub.
+
+(rule
+ (targets two_devices_hip.so)
+ (deps two_devices_hip.c)
+ (enabled_if
+  (= %{system} linux))
+ (action
+  (run
+   %{cc}
+   -shared
+   -fPIC
+   -D__HIP_PLATFORM_AMD__
+   -I
+   %{env:HIP_PATH=/opt/rocm}/include
+   -o
+   %{targets}
+   %{deps})))
+
+(test
+ (name two_devices)
+ (modules two_devices)
+ (enabled_if
+  (= %{system} linux))
+ (libraries hipjit_loader hip_ffi hip ctypes unix test_support)
+ (action
+  (run %{test} %{dep:two_devices_hip.so})))
