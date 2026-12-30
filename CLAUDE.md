@@ -89,7 +89,10 @@ Bindings to AMD HIP (`amdhip64`) and hiprtc, deliberately mirroring
   nothing that allocates comes
   between HIP's answer to a begin or an end and its counting, or a finalizer could raise, end the
   capture or destroy the stream there: both are C stubs, and `Hip_ffi.C` runs `count_capture` and
-  `uncount_capture` next to them. A capturing stream's own finalizer never waits, since only it can
+  `uncount_capture` next to them. The same goes for `Gate.leave`, from the exit of the last user of
+  the handle to `retire_captures`, hence the stub `hip_ffi/destroy_stream_stubs.c`, whose arguments
+  `Stream.create` prepares. `Atomic.incr` and `Atomic.decr` allocate in OCaml 5.5: use
+  `Atomic.fetch_and_add` in such places. A capturing stream's own finalizer never waits, since only it can
   still end that capture; `exempt` asks for that at each finalization, as a waiting stream can be
   captured on. A release can run on another thread than the one that dropped the value, so it must
   not depend on the current device (default stream memory uses `Stream.free_on_default_stream`) or
@@ -237,7 +240,8 @@ compile), then with the SDK directory moved away (must start; hiprtc raises `Lib
 - `test/test_capture_releases` (GPU): the clean-up calls HIP receives for values collected during a
   graph capture, in each mode and for each way a capture ends, and that a value which another
   finalizer made reachable again meanwhile is as good as new. A new finalized type goes on its list.
-  Also that the streams of an invalidated or unjoined capture are usable afterwards.
+  Also that the streams of an invalidated or unjoined capture are usable afterwards, and that
+  `Stream.destroy` is complete when an exception comes at any of its allocations.
 - `test/test_primary_ctx_reset` (GPU): values of every kind survive `Device.primary_ctx_reset` and
   the last `Device.primary_ctx_release`, and their clean-ups reach HIP and spare newer memory: by
   finalizers, except for the delimited event and the stream, which are released explicitly. If it

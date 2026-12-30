@@ -298,6 +298,12 @@ let () =
   in
   let begin_ stream = Graph.begin_capture stream in
   let end_ stream = ignore (ends stream) in
+  let destroy stream = try Stream.destroy stream with Hip_error _ -> () in
+  let is_destroyed stream =
+    match Stream.is_ready stream with
+    | _ | (exception Hip_error _) -> false
+    | exception Use_after_free _ -> true
+  in
   let other = new_stream () in
   List.iter
     (fun (label, nested, scenario) ->
@@ -357,7 +363,50 @@ let () =
           overlap begin_;
           end_ stream;
           next_holds stream );
+      ( "destruction of a capturing stream overlapped by a finalizer that raises",
+        (fun stream -> raise_if (is_destroyed stream)),
+        fun ~overlap stream ->
+          begin_ stream;
+          overlap destroy;
+          next_holds other );
     ];
+  (* The same at every allocation, also at the last ones, which a real finalizer cannot be made to
+     meet. The steps of the destruction that the exception did not hit are done as well. *)
+  List.iter
+    (fun (what, capturing) ->
+      report ("destruction of " ^ what ^ " with an exception at each allocation") (fun () ->
+          let met = ref false in
+          let rec from n =
+            let live = Stream.get_total_live_streams () in
+            let more = ref false in
+            run_case ~own:[] [ memory ] (fun () ->
+                let stream = Stream.create () in
+                let events = List.init 3 (fun _ -> Delimited_event.record stream) in
+                if capturing then begin_ stream;
+                calls := [];
+                more :=
+                  Test_support.at_allocation n
+                    (fun () ->
+                      if is_destroyed stream then met := true;
+                      raise Exit)
+                    (fun () -> try destroy stream with Exit -> ());
+                (* Does nothing, unless the exception came before the destruction began. *)
+                destroy stream;
+                let destructions = [ "hip_stream_destroy"; "hip_stream_destroy refused" ] in
+                let heard = List.filter (fun call -> List.mem call destructions) !calls in
+                require ("destroyed more than once: " ^ show heard) (List.length heard <= 1);
+                require "wrong live count" (Stream.get_total_live_streams () = live);
+                (* HIP refuses to synchronize them during a capture: their finalizers release them. *)
+                if not capturing then
+                  require "more than one event was not released"
+                    (List.length (List.filter Delimited_event.is_released events) >= 2);
+                next_holds other);
+            if !problems <> [] then require (Printf.sprintf "at allocation %d" n) false
+            else if !more then from (n + 1)
+          in
+          from 1;
+          require "no exception came during the destruction" (!met || not Test_support.has_memprof)))
+    [ ("a capturing stream", true); ("an idle stream", false) ];
   (* Destroying a context can pop the context stack of the thread, so it does not move to another
      one, and HIP allows it. *)
   let context =

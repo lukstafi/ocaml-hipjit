@@ -9,7 +9,8 @@
  (flags :standard -w -9-11-27)
  (foreign_stubs
   (language c)
-  (names symbols begin_capture_stubs end_capture_stubs free_on_own_device_stubs)
+  (names symbols begin_capture_stubs end_capture_stubs free_on_own_device_stubs
+   destroy_stream_stubs)
   (flags
    :standard
    -D__HIP_PLATFORM_AMD__

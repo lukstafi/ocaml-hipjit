@@ -594,6 +594,11 @@ module Stream : sig
       including calls from a hook or the finalizer. Do not enqueue further work once destruction
       starts.
 
+      A finalizer of the program that raises during this does not stop it either, unless it raises
+      before the first step: then the stream is as it was. Otherwise the exception can cost the
+      step that it interrupts: a synchronization then counts as failed, an event is perhaps never
+      released, and {!hip_call_hook} perhaps does not hear of the call.
+
       A direct call re-raises the first exception after cleanup, including [Hip_error] from
       synchronization or {!hip_call_hook}. The finalizer suppresses all exceptions.
       A successful synchronization releases retained arguments even if its hook raises.
