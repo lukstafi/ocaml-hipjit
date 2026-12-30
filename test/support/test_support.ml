@@ -66,3 +66,14 @@ let with_nested_at offset ~nested call =
   call ();
   inside := false;
   !collected
+
+(* The kernel [spin] runs for about a second. The shift keeps the compiler from shortening the loop. *)
+let spin_source =
+  {|extern "C" __global__ void spin(unsigned *data) {
+  unsigned x = data[0];
+  for (int i = 0; i < 200000000; ++i) x = (x ^ (x >> 13)) * 1664525u + 1013904223u;
+  data[0] = x;
+}|}
+
+(* What [spin] makes of a zero. *)
+let spin_of_zero = 0x42d42951l

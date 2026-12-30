@@ -1,18 +1,9 @@
 (* The delimited events that a stream counts as unfinished are those whose work is still pending. *)
 open Hip
 
-(* Runs for about a second, so that it is still running when the events are counted, which the test
-   checks. The shift keeps the compiler from shortening the loop. *)
-let source =
-  {|extern "C" __global__ void spin(unsigned *data) {
-  unsigned x = data[0];
-  for (int i = 0; i < 200000000; ++i) x = (x ^ (x >> 13)) * 1664525u + 1013904223u;
-  data[0] = x;
-}|}
-
 let compile device =
   let code =
-    Hiprtc.compile_to_code ~hip_src:source ~name:"spin.hip"
+    Hiprtc.compile_to_code ~hip_src:Test_support.spin_source ~name:"spin.hip"
       ~options:[ "--offload-arch=" ^ (Device.get_attributes device).gcn_arch_name ]
       ~with_debug:false
   in

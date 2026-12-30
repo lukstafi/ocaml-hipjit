@@ -129,14 +129,6 @@ let new_stream () =
   streams := stream :: !streams;
   stream
 
-(* Runs for about a second. The shift keeps the compiler from shortening the loop. *)
-let source =
-  {|extern "C" __global__ void spin(unsigned char *data) {
-  unsigned x = data[0];
-  for (int i = 0; i < 200000000; ++i) x = (x ^ (x >> 13)) * 1664525u + 1013904223u;
-  data[0] = (x & 128) | 100;
-}|}
-
 let[@inline never] begin_and_drop () = Graph.begin_capture (Stream.create ())
 
 let () =
@@ -147,7 +139,7 @@ let () =
   Context.set_current ctx;
   let attributes = Device.get_attributes device in
   let code =
-    Hiprtc.compile_to_code ~hip_src:source ~name:"probe.hip"
+    Hiprtc.compile_to_code ~hip_src:Test_support.spin_source ~name:"spin.hip"
       ~options:[ "--offload-arch=" ^ attributes.gcn_arch_name ]
       ~with_debug:false
   in
@@ -389,15 +381,16 @@ let () =
   (* [Graph.end_capture] keeps the runtime lock, so it must not wait for the stream. *)
   report "end of an unjoined capture with work pending" (fun () ->
       let stream = new_stream () in
-      Deviceptr.memset_d8 target (Unsigned.UChar.of_int 0) ~length:1;
+      let result = Bigarray.(Array1.create int32 c_layout 1) in
+      Deviceptr.memset_d32 target 0 ~length:1;
       Stream.launch_kernel spin ~grid_dim_x:1 ~block_dim_x:1 ~shared_mem_bytes:0 stream
         [ Stream.Tensor target ];
       unjoin stream;
       end_unjoined stream;
       require "it waited for the work" (not (Stream.is_ready stream));
       Stream.synchronize stream;
-      Deviceptr.memcpy_D_to_H ~dst:(Bigarray.genarray_of_array1 read) ~src:target ();
-      require "the work was lost" (read.{0} land 100 = 100));
+      Deviceptr.memcpy_D_to_H ~dst:(Bigarray.genarray_of_array1 result) ~src:target ();
+      require "the work was lost" (result.{0} = Test_support.spin_of_zero));
   let end_invalidated stream =
     match Graph.end_capture stream with
     | graph ->
