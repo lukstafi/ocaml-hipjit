@@ -74,9 +74,11 @@ Bindings to AMD HIP (`amdhip64`) and hiprtc, deliberately mirroring
 - After `hipStreamEndCapture` returns `hipErrorStreamCaptureInvalidated`, ROCm 7.1 keeps the stream
   marked as invalidated, and streams that joined the capture as capturing: all work and frees on them
   are refused. An empty capture clears the marks (`Graph.clear_invalidated`), before the held releases
-  run. After `hipErrorStreamCaptureUnjoined` the stream stays marked as capturing, so that a new
-  capture is refused too, until e.g. a refused `hipStreamSynchronize` marks it as invalidated; the
-  binding does not handle this.
+  run. A finalizer can run between its calls, so `recovering` makes `live_stream` and
+  `Stream.mem_free` refuse the stream meanwhile, and `end_capture` holds the stream's gate.
+- After `hipErrorStreamCaptureUnjoined` the stream stays marked as capturing, so that a new capture is
+  refused too, until e.g. a refused `hipStreamSynchronize` marks it as invalidated; the binding does
+  not handle this.
 - `hipFreeAsync` and `hipMallocAsync` on the NULL stream crash during any graph capture (NULL
   dereference; ROCm 6.4.0 to 7.2.4, gfx1102). An explicit call is documented (`Stream.mem_free` in the
   `.mli`), not guarded: the binding knows only the captures it started.

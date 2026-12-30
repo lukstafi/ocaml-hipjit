@@ -539,10 +539,21 @@ type stream = {
          then are the operations captured into the graph, and [Graph.end_capture] moves their
          retention onto the graph value (a stream synchronize must not release resources a graph
          replay still needs). *)
+  recovering : bool Atomic.t;
+      (* [Graph.end_capture] has an empty capture of its own on the stream, which would swallow
+         whatever a finalizer submits meanwhile. *)
 }
 
 let sexp_of_stream
-    { args_lifetimes = _; owned_events; stream; destroyed; gate = _; capture_baseline = _ } =
+    {
+      args_lifetimes = _;
+      owned_events;
+      stream;
+      destroyed;
+      gate = _;
+      capture_baseline = _;
+      recovering = _;
+    } =
   Sexplib0.Sexp.List
     [
       Sexplib0.Sexp.List [ Sexplib0.Sexp.Atom "args_lifetimes"; Sexplib0.Sexp.Atom "<opaque>" ];
@@ -561,10 +572,16 @@ let sexp_of_stream
    arguments for longer. *)
 let keep_alive value = ignore (Sys.opaque_identity value)
 
+(* Answers as HIP does for a stream whose capture was invalidated, which this one still is. *)
+let check_not_recovering ~func stream =
+  if Atomic.get stream.recovering then
+    raise @@ Hip_error { status = HIP_ERROR_STREAM_CAPTURE_INVALIDATED; message = func }
+
 (* The handle of a stream that is not destroyed. Every HIP call on behalf of a caller takes the
    handle from here, except a free, which goes through the stream's gate. *)
 let live_stream ~func stream =
   check_freed ~func [ ("stream", stream.destroyed) ];
+  check_not_recovering ~func stream;
   stream.stream
 
 let query_event event =
@@ -624,6 +641,7 @@ let no_stream =
     destroyed = Atomic.make false;
     gate = { users = Atomic.make 1; drained = false; captures = Atomic.make 0 };
     capture_baseline = None;
+    recovering = Atomic.make false;
   }
 
 module Context = struct
@@ -1184,6 +1202,7 @@ module Stream = struct
     else if unused || gate.drained then Deviceptr.mem_free ptr
 
   let mem_free stream ptr =
+    check_not_recovering ~func:"Stream.mem_free" stream;
     free_through stream.stream stream.gate ptr;
     keep_alive stream
 
@@ -1410,6 +1429,7 @@ module Stream = struct
         destroyed = Atomic.make false;
         gate = { users = Atomic.make 1; drained = false; captures = Atomic.make 0 };
         capture_baseline = None;
+        recovering = Atomic.make false;
       }
     in
     Atomic.incr total_live_streams;
@@ -1698,62 +1718,64 @@ module Graph = struct
   let rec lifetimes_since baseline l =
     if l == baseline then [] else match l with [] -> [] | r :: tl -> r :: lifetimes_since baseline tl
 
-  (* Counts the end of a capture on [stream], if [status] says that one ended. *)
-  let count_end stream status =
-    match status with
-    | HIP_SUCCESS | HIP_ERROR_STREAM_CAPTURE_INVALIDATED | HIP_ERROR_STREAM_CAPTURE_UNJOINED ->
-        Atomic.decr stream.gate.captures;
-        retire_captures 1
-    | _ ->
-        (* No capture ended: the stream has none, joined another stream's, or began it on another
-           thread. *)
-        ()
-
-  (* Makes [stream] usable after its capture ended as invalidated, and returns the HIP calls with
+  (* Makes a stream usable after its capture ended as invalidated, and returns the HIP calls with
      their statuses, in order. ROCm 7.1 leaves the stream marked as invalidated, and the streams
      that joined the capture as capturing, and refuses work on them: only a capture that ends well
      clears the marks. So this makes an empty one, in the mode that disturbs other threads least.
-     Another thread's synchronous copy can still invalidate it, hence the further [attempts].
-
-     The empty capture has a count of its own, since an overlapping [end_capture] can end it. *)
-  let rec clear_invalidated ?(attempts = 10) stream hip_stream =
+     Another thread's synchronous copy can still invalidate it, hence the further [attempts]. *)
+  let rec clear_invalidated ?(attempts = 10) hip_stream =
     let open Ctypes in
     let graph = allocate_n hip_graph ~count:1 in
     let began = Hip.hip_stream_begin_capture hip_stream HIP_STREAM_CAPTURE_MODE_RELAXED in
     ("hip_stream_begin_capture", began)
     ::
     (if not (is_success began) then []
-    else (
-      Atomic.incr open_captures;
-      Atomic.incr stream.gate.captures;
+    else
       let ended = Hip.hip_stream_end_capture hip_stream graph in
-      count_end stream ended;
       ("hip_stream_end_capture", ended)
       ::
       (match ended with
       | HIP_SUCCESS -> [ ("hip_graph_destroy", Hip.hip_graph_destroy !@graph) ]
       | HIP_ERROR_STREAM_CAPTURE_INVALIDATED when attempts > 1 ->
-          clear_invalidated ~attempts:(attempts - 1) stream hip_stream
-      | _ -> [])))
+          clear_invalidated ~attempts:(attempts - 1) hip_stream
+      | _ -> []))
 
   let end_capture stream =
     let open Ctypes in
+    let func = "Graph.end_capture" in
     let baseline = match stream.capture_baseline with Some b -> b | None -> [] in
     stream.capture_baseline <- None;
     let graph = allocate_n hip_graph ~count:1 in
-    let hip_stream = live_stream ~func:"Graph.end_capture" stream in
-    let status = Hip.hip_stream_end_capture hip_stream graph in
-    (* Read before the hook runs: it can synchronize the stream, which drops these records. Read
-       after the call, so that the stream is not finalized during it. *)
-    let records = !(stream.args_lifetimes) in
-    let clearing =
-      (* Counted last, because the held releases can be frees on this stream. *)
+    let hip_stream = live_stream ~func stream in
+    (* A finalizer can destroy the stream during this call: the handle must outlast the calls. *)
+    if not (Stream.enter stream.gate) then ignore (live_stream ~func stream);
+    let status, records, clearing =
+      let status = ref None in
       Fun.protect
-        ~finally:(fun () -> count_end stream status)
+        ~finally:(fun () ->
+          Atomic.set stream.recovering false;
+          (match !status with
+          | Some
+              ( HIP_SUCCESS | HIP_ERROR_STREAM_CAPTURE_INVALIDATED
+              | HIP_ERROR_STREAM_CAPTURE_UNJOINED ) ->
+              Atomic.decr stream.gate.captures;
+              (* The held releases can be frees on this stream, which must be usable by now. *)
+              retire_captures 1
+          | _ ->
+              (* No capture ended: the stream has none, joined another stream's, or began it on
+                 another thread. *)
+              ());
+          quietly (Stream.leave stream.gate) hip_stream)
         (fun () ->
-          match status with
-          | HIP_ERROR_STREAM_CAPTURE_INVALIDATED -> clear_invalidated stream hip_stream
-          | _ -> [])
+          let ended = Hip.hip_stream_end_capture hip_stream graph in
+          if ended = HIP_ERROR_STREAM_CAPTURE_INVALIDATED then Atomic.set stream.recovering true;
+          status := Some ended;
+          (* Read before the hook runs: it can synchronize the stream, which drops these records. *)
+          let records = !(stream.args_lifetimes) in
+          let clearing =
+            if Atomic.get stream.recovering then clear_invalidated hip_stream else []
+          in
+          (ended, records, clearing))
     in
     Fun.protect ~finally:(fun () ->
         List.iter (fun (message, status) -> quietly (check message) status) clearing)
