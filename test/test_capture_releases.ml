@@ -377,6 +377,7 @@ let () =
       report ("destruction of " ^ what ^ " with an exception at each allocation") (fun () ->
           let met = ref false in
           let rec from n =
+            let begun = ref false and raised = ref false in
             let live = Stream.get_total_live_streams () in
             let more = ref false in
             run_case ~own:[] [ memory ] (fun () ->
@@ -387,14 +388,19 @@ let () =
                 more :=
                   Test_support.at_allocation n
                     (fun () ->
-                      if is_destroyed stream then met := true;
+                      begun := is_destroyed stream;
                       raise Exit)
-                    (fun () -> try destroy stream with Exit -> ());
+                    (fun () -> try Stream.destroy stream with _ -> raised := true);
+                if !begun then met := true;
+                require "the exception was lost" (!raised || not !more);
                 (* Does nothing, unless the exception came before the destruction began. *)
                 destroy stream;
                 let destructions = [ "hip_stream_destroy"; "hip_stream_destroy refused" ] in
                 let heard = List.filter (fun call -> List.mem call destructions) !calls in
-                require ("destroyed more than once: " ^ show heard) (List.length heard <= 1);
+                (* The exception can come between HIP's answer and the hook. *)
+                require
+                  ("not destroyed once: " ^ show heard)
+                  (List.length heard = 1 || (!begun && heard = []));
                 require "wrong live count" (Stream.get_total_live_streams () = live);
                 (* HIP refuses to synchronize them during a capture: their finalizers release them. *)
                 if not capturing then

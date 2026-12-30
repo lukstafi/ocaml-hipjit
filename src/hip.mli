@@ -597,7 +597,8 @@ module Stream : sig
       A finalizer of the program that raises during this does not stop it either, unless it raises
       before the first step: then the stream is as it was. Otherwise the exception can cost the
       step that it interrupts: a synchronization then counts as failed, an event is perhaps never
-      released, and {!hip_call_hook} perhaps does not hear of the call.
+      released, and {!hip_call_hook} perhaps does not hear of the call. If a step fails as well, a
+      direct call raises either exception.
 
       A direct call re-raises the first exception after cleanup, including [Hip_error] from
       synchronization or {!hip_call_hook}. The finalizer suppresses all exceptions.
