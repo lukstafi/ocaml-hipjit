@@ -825,12 +825,13 @@ end
 
     A release destroys the event at once, also during another call on it. So the caller must ensure
     that no {!Delimited_event.query}, {!Delimited_event.wait}, {!Delimited_event.synchronize} or
-    {!Stream.total_unreleased_unfinished_delimited_events} is using the event when it is released: by
-    {!Delimited_event.synchronize}, by {!Stream.synchronize} or {!Stream.destroy} of its stream, or
-    by {!Context.synchronize} for {!Stream.no_stream}. This includes releases by a finalizer of the
-    program, which can run at any allocation inside those calls. HIP would otherwise use a destroyed event, or destroy it twice, and can crash. The same
-    can happen if a finalizer of the program raises during a release: the event can then be destroyed
-    without being marked as released, and must not be used again. *)
+    {!Stream.total_unreleased_unfinished_delimited_events} is using the event when it is released.
+    {!Delimited_event.synchronize} releases it, and so do {!Stream.synchronize} and
+    {!Stream.destroy} of its stream, and {!Context.synchronize} for {!Stream.no_stream}. This
+    includes releases by a finalizer of the program, which can run at any allocation inside those
+    calls. HIP would otherwise use a destroyed event, or destroy it twice, and can crash. The same
+    can happen if a finalizer of the program raises during a release: the event can then be
+    destroyed without being marked as released, and must not be used again. *)
 module Delimited_event : sig
   type t
 
