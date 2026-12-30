@@ -212,9 +212,12 @@ compile), then with the SDK directory moved away (must start; hiprtc raises `Lib
   reaches the right device's stream. The stub has the functions that this test calls and is no
   general fake of HIP: do not grow it for other tests. A change to which HIP functions such a free or
   allocation calls has to be made in the stub too.
-- `test/`: GPU tests, skipped when `HIPJIT_NO_GPU=true`. Run rules pipe through
-  `filter_output.exe` to drop the `HIP Library Path:` banner that `amdhip64_*.dll` prints to stdout
-  on load; they set no PATH (the loader finds the SDK).
+- `test/`: GPU tests, skipped when `HIPJIT_NO_GPU=true`. Rules run each test with
+  `filter_output.exe <test>`, which drops the `HIP Library Path:` banner that `amdhip64_*.dll`
+  prints to stdout on load, and sends a failing test's stdout to stderr, because dune does not show
+  what a failed action wrote to a file or a pipe. A new rule must do the same, naming the test with
+  `%{exe:<test>.exe}`: dune does not build an argument `%{test}` first. The rules set no PATH (the
+  loader finds the SDK).
 - `.github/scripts/repeat-gpu-tests.sh [RUNS] [JOBS]` repeats every GPU test (20 runs, 4 at a time by
   default), for a change that a test depending on the collector must vouch for. It takes the list
   from `test/dune` and refuses a stanza form it does not know: teach it a new form there. It does not

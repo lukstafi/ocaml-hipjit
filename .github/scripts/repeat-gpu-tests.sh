@@ -5,10 +5,11 @@
 # garbage collector says little. It does not replace `dune runtest`.
 #
 # Covers every `executable` and `test` of test/dune but filter_output, each as dune runs it: in its
-# build directory, its output through filter_output, then compared with test/<name>.expected. A test
+# build directory, by filter_output, its output then compared with test/<name>.expected. A test
 # without that file has only its exit status for a verdict, and the summary says so.
 #
-# Fails when any run fails, differs from its golden, takes over 300 s, or leaves no verdict.
+# Fails when any run fails, differs from its golden, takes over 300 s, or leaves no verdict. Prints
+# what each such run wrote, or how it differs, below the line that names it.
 #
 # Refuses, before it runs a test:
 # - any system but Linux;
@@ -35,14 +36,14 @@ runs=${1:-20} jobs=${2:-4}
 id='([a-z0-9_]+)'
 no_gpu=' \(enabled_if \(<> %\{env:HIPJIT_NO_GPU=false\} true\)\)'
 libraries='( \(libraries [^()]*\))?'
-filter=' \(run \./filter_output\.exe\)'
+filter=' \(run \./filter_output\.exe %\{exe:\1\.exe\}\)'
 library="\(library \(name $id\)$libraries\)"
 executable="\(executable \(name $id\) \(modules \1\)($no_gpu)?"
 executable+="( \(foreign_stubs \(language c\) \(names [^()]*\)\))?$libraries\)"
 test="\(test \(name $id\) \(modules \1\)$no_gpu$libraries"
-test+=" \(action \(pipe-stdout \(run %\{test\}\)$filter\)\)\)"
+test+=" \(action$filter\)\)"
 output="\(rule$no_gpu \(action \(with-stdout-to $id\.actual"
-output+=" \(pipe-stdout \(run \./\1\.exe\)$filter\)\)\)\)"
+output+="$filter\)\)\)"
 compare="\(rule \(alias runtest\)$no_gpu \(action \(diff $id\.expected \1\.actual\)\)\)"
 
 # The stanzas of dune file $1, one a line, with one space before each `(` and none by a `)`. All of
@@ -84,10 +85,11 @@ export out bin
 
 run_one() {
   local test=$1 log=$out/$1.$2 verdict=ok
-  (cd "$bin" && timeout -k 10 300 "./$test.exe") >"$log.out" 2>"$log.err" || verdict="exit status $?"
-  "$bin/filter_output.exe" <"$log.out" >"$log.filtered" || verdict="filter_output failed"
+  # filter_output is not under the timeout, so it still prints what a stopped test wrote.
+  (cd "$bin" && ./filter_output.exe timeout -k 10 300 "./$test.exe") >"$log.out" 2>"$log.err" ||
+    verdict="exit status $?"
   if [ "$verdict" = ok ] && [ -f "test/$test.expected" ]; then
-    diff -u "test/$test.expected" "$log.filtered" >"$log.diff" || verdict="differs from its golden"
+    diff -u "test/$test.expected" "$log.out" >"$log.diff" || verdict="differs from its golden"
   fi
   echo "$verdict" >"$log.verdict"
 }
@@ -103,7 +105,12 @@ for test in "${tests[@]}"; do
   ok=0
   for i in $(seq "$runs"); do
     verdict=$(cat "$out/$test.$i.verdict" 2>/dev/null) || verdict="left no verdict"
-    if [ "$verdict" = ok ]; then ok=$((ok + 1)); else echo "FAILED: $test, run $i: $verdict"; fi
+    if [ "$verdict" = ok ]; then ok=$((ok + 1)); continue; fi
+    echo "FAILED: $test, run $i: $verdict"
+    # A failed test's output is in .err (see filter_output).
+    for part in err diff; do
+      [ ! -f "$out/$test.$i.$part" ] || sed 's/^/    /' "$out/$test.$i.$part"
+    done
   done
   [ -f "test/$test.expected" ] && by="golden" || by="exit status only"
   echo "$test: $ok of $runs ok ($by)"
