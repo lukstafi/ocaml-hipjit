@@ -3,10 +3,15 @@
    (hip.mli states both). A HIP that starts to reset the context fails here. *)
 open Hip
 
-let with_hook hook f =
-  let previous = !hip_call_hook in
-  hip_call_hook := Some hook;
-  Fun.protect ~finally:(fun () -> hip_call_hook := previous) f
+(* The HIP calls since this was last cleared, latest first. The hook that records them stays
+   installed throughout: a finalizer can run at any allocation. *)
+let calls = ref []
+
+let record_calls () =
+  hip_call_hook :=
+    Some
+      (fun ~message ~status ->
+        calls := (if is_success status then message else message ^ " refused") :: !calls)
 
 let collect () =
   Gc.full_major ();
@@ -14,15 +19,22 @@ let collect () =
 
 let failed = ref false
 
-let verdict ?(detail = fun () -> "") label passed =
+let verdict ?(detail = "") label passed =
   let result =
     match passed () with
     | true -> "PASS"
-    | false -> "FAIL" ^ detail ()
+    | false -> "FAIL" ^ detail
     | exception exn -> "FAIL, raised " ^ Printexc.to_string exn
   in
   if result <> "PASS" then failed := true;
   Printf.printf "%s: %s\n%!" label result
+
+(* Whether the recorded calls are [expected], in any order. *)
+let verdict_calls label ~expected =
+  let seen = List.rev !calls in
+  verdict label
+    ~detail:(": saw [" ^ String.concat "; " seen ^ "]")
+    (fun () -> List.sort compare seen = List.sort compare expected)
 
 let kernel_source = {|extern "C" __global__ void add_one(int *x) { *x += 1; }|}
 
@@ -82,11 +94,7 @@ let check_new_memory label (old : old_values) new_memory new_pool_memory =
   let olds = old.memory :: Option.to_list old.pool_memory in
   let news = new_memory :: Option.to_list new_pool_memory in
   verdict (label ^ " leaves no old address to new memory") (fun () ->
-      not
-        (List.exists
-           (fun n ->
-             List.exists (fun o -> Deviceptr.string_of n = Deviceptr.string_of o) olds)
-           news));
+      not (List.exists (fun ptr -> List.exists (Deviceptr.equal ptr) olds) news));
   List.iter (fill 2) news;
   verdict (label ^ " keeps hipMalloc memory") (fun () -> holds 1 old.memory);
   Option.iter
@@ -96,7 +104,6 @@ let check_new_memory label (old : old_values) new_memory new_pool_memory =
 let check_use label (old : old_values) stream counter =
   verdict (label ^ " keeps events") (fun () ->
       Event.synchronize old.event;
-      Delimited_event.synchronize old.delimited_event;
       Event.record old.event stream;
       Event.synchronize old.event;
       Event.query old.event);
@@ -112,7 +119,8 @@ let check_use label (old : old_values) stream counter =
 
 let context_address ctx = Sexplib0.Sexp.to_string (Context.sexp_of_t ctx)
 
-(* Not inlined: once it returns, only finalizers hold the old values. *)
+(* Not inlined: once it returns, only finalizers hold the old values. It clears the recorded calls
+   while it still holds them, so no clean-up is missed. *)
 let[@inline never] use_old_values ~pools code device stream counter label end_context =
   let old = make_old_values ~pools code stream counter in
   let before = Context.get_primary device in
@@ -123,7 +131,13 @@ let[@inline never] use_old_values ~pools code device stream counter label end_co
   let new_memory = Deviceptr.mem_alloc ~size_in_bytes in
   let new_pool_memory = pool_alloc ~pools stream in
   check_new_memory label old new_memory new_pool_memory;
+  calls := [];
+  Delimited_event.synchronize old.delimited_event;
+  verdict_calls
+    ("the explicit clean-up of a delimited event after " ^ label ^ " succeeds")
+    ~expected:[ "hip_event_synchronize"; "hip_event_destroy" ];
   check_use label old stream counter;
+  calls := [];
   ignore (Sys.opaque_identity (old, before, after));
   (new_memory, new_pool_memory)
 
@@ -133,29 +147,28 @@ let test ~pools code device label end_context =
   let new_memory, new_pool_memory =
     use_old_values ~pools code device stream counter label end_context
   in
-  let calls = ref [] in
-  let hook ~message ~status =
-    calls := (if is_success status then message else message ^ " refused") :: !calls
-  in
-  with_hook hook collect;
-  (* One call for each old value, and one for each of the two context references. *)
+  collect ();
+  (* One call for each old value left to its finalizer, and for each of the two context references. *)
   let expected =
     [ "hip_device_primary_ctx_release"; "hip_device_primary_ctx_release"; "hip_event_destroy";
       "hip_free"; "hip_graph_destroy"; "hip_graph_exec_destroy"; "hip_module_unload" ]
     @ if pools then [ "hip_free_async" ] else []
   in
-  verdict ("clean-ups after " ^ label ^ " all reach HIP and succeed")
-    ~detail:(fun () -> ": saw [" ^ String.concat "; " (List.rev !calls) ^ "]")
-    (fun () -> List.sort compare !calls = List.sort compare expected);
+  verdict_calls ("finalizers after " ^ label ^ " all reach HIP and succeed") ~expected;
   verdict ("clean-ups after " ^ label ^ " leave new memory alone") (fun () ->
       holds 2 new_memory && Option.fold ~none:true ~some:(holds 2) new_pool_memory);
   Deviceptr.mem_free new_memory;
   Option.iter (Stream.mem_free stream) new_pool_memory;
   Deviceptr.mem_free counter;
-  Stream.destroy stream
+  calls := [];
+  Stream.destroy stream;
+  verdict_calls
+    ("the explicit clean-up of a stream after " ^ label ^ " succeeds")
+    ~expected:[ "hip_stream_synchronize"; "hip_stream_destroy" ]
 
 let () =
   init ();
+  record_calls ();
   let device = Device.get ~ordinal:0 in
   let ctx = Context.get_primary device in
   Context.set_current ctx;

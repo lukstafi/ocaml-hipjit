@@ -165,7 +165,8 @@ compile), then with the SDK directory moved away (must start; hiprtc raises `Lib
 - `test/test_constructor_rollback` (GPU): the release calls HIP receives, in order, when the hook
   raises after each constructor's driver call. A new constructor goes on its list.
 - `test/test_primary_ctx_reset` (GPU): values of every kind survive `Device.primary_ctx_reset` and
-  the last `Device.primary_ctx_release`, and their clean-ups reach HIP and spare newer memory. If it
+  the last `Device.primary_ctx_release`, and their clean-ups reach HIP and spare newer memory: by
+  finalizers, except for the delimited event and the stream, which are released explicitly. If it
   fails on a new ROCm, clean-ups need cudajit's guard.
 - `test/std_streams` (GPU: the `fclose` needs `hipInit`): installs a `fopencookie` C stderr,
   initializes HIP, restores glibc's stream; an extra output line means the runtime closed the
