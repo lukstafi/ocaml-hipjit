@@ -44,7 +44,7 @@ let checking name free =
   let before = !@frees and misplaced_before = !@misplaced in
   free ();
   if !@misplaced <> misplaced_before then
-    failwith (name ^ ": the free reached another device's default stream");
+    failwith (name ^ ": the free missed the default stream of the memory's device");
   if current_device () <> 0 then failwith (name ^ ": the free changed the current device");
   !@frees - before
 
@@ -77,9 +77,9 @@ let test_free name ~refuse alloc =
 
 let test_finalizer alloc =
   let[@inline never] drop () = ignore (on_other_device alloc) in
-  drop ();
   let accepted =
     checking "finalizer" (fun () ->
+        drop ();
         Gc.full_major ();
         Gc.full_major ())
   in
