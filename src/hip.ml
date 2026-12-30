@@ -1703,7 +1703,8 @@ module Graph = struct
     let baseline = match stream.capture_baseline with Some b -> b | None -> [] in
     stream.capture_baseline <- None;
     let graph = allocate_n hip_graph ~count:1 in
-    let status = Hip.hip_stream_end_capture (live_stream ~func:"Graph.end_capture" stream) graph in
+    let calls = Hip_ffi.C.end_capture (live_stream ~func:"Graph.end_capture" stream) graph in
+    let status = snd (List.hd calls) in
     (* Read before the hook runs: it can synchronize the stream, which drops these records. Read
        after the call, so that the stream is not finalized during it. *)
     let records = !(stream.args_lifetimes) in
@@ -1715,6 +1716,11 @@ module Graph = struct
         (* No capture ended: the stream has none, joined another stream's, or began it on another
            thread. *)
         ());
+    (* The calls that made the stream usable after an invalidated capture. *)
+    let report_repair () =
+      List.iter (fun (message, status) -> quietly (check message) status) (List.tl calls)
+    in
+    Fun.protect ~finally:report_repair @@ fun () ->
     own_created "hip_stream_end_capture" status
       ~release:(fun () -> check "hip_graph_destroy" @@ Hip.hip_graph_destroy !@graph)
       (fun () ->

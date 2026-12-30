@@ -223,6 +223,15 @@ let missing_symbols t names =
   let loaded = get t in
   List.filter (fun name -> dl_sym loaded.handle (t.spec.symbol name) = 0n) names
 
+let symbol_address t name =
+  let loaded = get t in
+  let symbol = t.spec.symbol name in
+  let addr = dl_sym loaded.handle symbol in
+  if addr = 0n then
+    failwith
+      (Printf.sprintf "hipjit: %s (%s) does not export %s" t.spec.library loaded.from symbol);
+  addr
+
 module Foreign (L : sig
   val library : t
 end) =
@@ -241,13 +250,7 @@ struct
       match Atomic.get resolved with
       | Some f -> f
       | None ->
-          let loaded = get L.library in
-          let symbol = L.library.spec.symbol name in
-          let addr = dl_sym loaded.handle symbol in
-          if addr = 0n then
-            failwith
-              (Printf.sprintf "hipjit: %s (%s) does not export %s" L.library.spec.library
-                 loaded.from symbol);
+          let addr = symbol_address L.library name in
           let f =
             Ctypes.coerce (Ctypes.ptr Ctypes.void)
               (Foreign.funptr ~name ~runtime_lock:true fn)
