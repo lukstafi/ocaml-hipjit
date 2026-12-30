@@ -13,13 +13,17 @@ let compile () =
   in
   Module.get_function (Module.load_data_ex code []) ~name:"spin"
 
+(* Any work counts: also a free or an event that was queued after the kernel. *)
+let require_pending stream =
+  if Stream.is_ready stream then failwith "the work ended before the clean-up"
+
 let launch kernel stream ptr =
   Stream.memset_d32 ptr 0 ~length:1 stream;
   Stream.launch_kernel kernel ~grid_dim_x:1 ~block_dim_x:1 ~shared_mem_bytes:0 stream
-    [ Stream.Tensor ptr ]
-
-let require_pending stream =
-  if Stream.is_ready stream then failwith "the kernel ended before the clean-up"
+    [ Stream.Tensor ptr ];
+  (* Here nothing comes after the kernel, so this shows that the kernel itself is still running when
+     the case goes on to its free, event or destruction. *)
+  require_pending stream
 
 (* Whether work was still pending when the last stream from [note_pending] was finalized, if it
    was. *)
@@ -65,15 +69,15 @@ let test name ?(on_call = fun _ -> ()) ~accept f =
   if Stream.get_total_live_streams () <> live then failwith (name ^ ": wrong live count");
   print_endline "PASS"
 
-(* Runs [f], which launches a kernel and drops its stream after [note_pending], and collects. The
-   kernel must still be running when the stream is finalized, not only when [f] returns. *)
+(* Runs [f], which launches a kernel and drops its stream after [note_pending], and collects. Work
+   must still be pending when the stream is finalized, not only when [f] returns. *)
 let drop_pending f =
   finalized_pending := None;
   f ();
   collect ();
   match !finalized_pending with
   | Some true -> ()
-  | Some false -> failwith "the kernel ended before its stream was finalized"
+  | Some false -> failwith "the work ended before its stream was finalized"
   | None -> failwith "the stream was not finalized"
 
 let[@inline never] drop_both ?kernel () =
@@ -143,10 +147,7 @@ let () =
       (fun () -> drop_both ());
     test "allocation dropped after destroy"
       ~accept:[ [ sync; destroy; free ] ]
-      (fun () ->
-        drop_after kernel (fun stream _ ->
-            require_pending stream;
-            Stream.destroy stream));
+      (fun () -> drop_after kernel (fun stream _ -> Stream.destroy stream));
     test "explicit free, then both dropped"
       ~accept:[ [ free_async; sync; destroy ] ]
       (fun () ->
@@ -212,7 +213,7 @@ let () =
         let live = Stream.get_total_live_streams () in
         let event = record_and_drop kernel in
         collect ();
-        if Delimited_event.query event then failwith "the kernel ended before the collection";
+        if Delimited_event.query event then failwith "the work ended before the collection";
         Delimited_event.synchronize event;
         collect ();
         if Stream.get_total_live_streams () <> live then
@@ -300,7 +301,6 @@ let () =
       ~accept:[ [ sync; destroy; free ] ]
       (fun () ->
         drop_after kernel (fun stream ptr ->
-            require_pending stream;
             Stream.destroy stream;
             Stream.mem_free stream ptr;
             if not (Deviceptr.is_freed ptr) then failwith "the explicit free did nothing"));
