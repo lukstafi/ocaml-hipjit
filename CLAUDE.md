@@ -70,6 +70,9 @@ Bindings to AMD HIP (`amdhip64`) and hiprtc, deliberately mirroring
   A context is the device, and `hipCtxDestroy` pops the thread's top context if it is the same
   device's, whoever pushed it: the `.mli` of `Context.create` says what that leaves unpromised. HIP
   cannot list the stack without emptying it, which would expose it to finalizers.
+- `hipDevicePrimaryCtxReset` and `hipDevicePrimaryCtxRelease` only return success on AMD, so
+  clean-ups need no guard against a reset, unlike in cudajit (its #71). `hipDeviceReset` does destroy
+  everything: binding it would need that guard.
 - Most `hipModuleLoadDataEx` JIT options are ignored by the AMD runtime (kept for compatibility).
 
 ## SDK discovery (delegated to conf-hip)
@@ -161,6 +164,9 @@ compile), then with the SDK directory moved away (must start; hiprtc raises `Lib
   stream goes on its list.
 - `test/test_constructor_rollback` (GPU): the release calls HIP receives, in order, when the hook
   raises after each constructor's driver call. A new constructor goes on its list.
+- `test/test_primary_ctx_reset` (GPU): values of every kind survive `Device.primary_ctx_reset` and
+  the last `Device.primary_ctx_release`, and their clean-ups reach HIP and spare newer memory. If it
+  fails on a new ROCm, clean-ups need cudajit's guard.
 - `test/std_streams` (GPU: the `fclose` needs `hipInit`): installs a `fopencookie` C stderr,
   initializes HIP, restores glibc's stream; an extra output line means the runtime closed the
   program's stream at exit.

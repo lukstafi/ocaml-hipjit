@@ -4,6 +4,10 @@
 
 ### Fixed
 
+- The documentation of `Device.primary_ctx_reset` and `Device.primary_ctx_release` now says that they
+  have no effect on the AMD platform. It said that the reset and the last release destroy what the
+  primary context holds (#28).
+
 - If `hip_call_hook` raises after a constructor's driver call succeeds, the new resource is
   released before the exception reaches the caller. It used to leak in `Context.create`,
   `Context.get_primary`, `Module.load_data_ex`, `Deviceptr.mem_alloc`, `Stream.mem_alloc`,

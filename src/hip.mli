@@ -110,12 +110,21 @@ module Device : sig
   (** The inverse of {!get}: on HIP, devices are identified by their ordinal. *)
 
   val primary_ctx_release : t -> unit
-  (** Releases one reference to the device's primary context; when the last reference is released,
-      the primary context is destroyed. Note: {!Context.get_primary} already attaches this to the
-      OCaml GC. *)
+  (** Has no effect on the AMD platform, "by design" according to HIP's header: the primary context
+      lives as long as the process, and the last release destroys nothing (see
+      {!primary_ctx_reset}). Note: {!Context.get_primary} already attaches this to the OCaml GC. *)
 
   val primary_ctx_reset : t -> unit
-  (** Destroys all allocations and resets all state on the primary context. *)
+  (** Has no effect on the AMD platform, unlike in CUDA: HIP returns success and leaves the primary
+      context as it was, at the same address. Memory (also from {!Stream.mem_alloc}), events,
+      modules, streams and graphs all survive. They stay usable, their clean-ups still have to
+      reach HIP, and no newer memory can have got the address of an older allocation. To give memory
+      back, free it.
+
+      This was observed on ROCm 7.1 (Linux, a discrete GPU), and HIP's published sources for ROCm
+      6.0, 6.4, 7.1 and 7.2 agree. hipjit relies on it: clean-ups do not check for a reset. It does
+      not bind [hipDeviceReset], which does destroy what the device holds; do not use values from
+      before such a call by other code, nor let them be finalized after it. *)
 
   val get_free_and_total_mem : unit -> int * int
   (** Gets the free memory of the current device, and its total memory; in bytes. *)
