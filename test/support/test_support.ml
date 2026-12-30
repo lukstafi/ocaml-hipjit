@@ -5,6 +5,11 @@ let has_memprof =
   | 5, (0 | 1 | 2) -> false
   | _ -> true
 
+let on_another_thread f =
+  let result = ref (Ok ()) in
+  Thread.join (Thread.create (fun () -> try f () with exn -> result := Error exn) ());
+  Result.iter_error raise !result
+
 (* Runs [action] at every allocation of [f]. Without Memprof this only runs [f]. *)
 let at_allocations action f =
   if not has_memprof then f ()

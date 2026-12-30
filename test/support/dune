@@ -1,3 +1,3 @@
 (library
  (name test_support)
- (libraries hip))
+ (libraries hip threads.posix))

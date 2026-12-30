@@ -3,11 +3,6 @@
    a new ROCm, so must the description. *)
 open Hip
 
-let on_another_thread f =
-  let result = ref (Ok ()) in
-  Thread.join (Thread.create (fun () -> try f () with exn -> result := Error exn) ());
-  Result.iter_error raise !result
-
 (* What the calls are made on. The events are the last ones recorded on the stream. *)
 type target = { stream : Stream.t; event : Event.t; delimited : Delimited_event.t }
 
@@ -15,6 +10,14 @@ let record stream =
   let event = Event.create () in
   Event.record event stream;
   { stream; event; delimited = Delimited_event.record stream }
+
+(* A refusal must leave the event unreleased: repeating the call would otherwise not reach HIP. *)
+let synchronize_delimited event =
+  match Delimited_event.synchronize event with
+  | () -> if not (Delimited_event.is_released event) then failwith "the event was not released"
+  | exception (Hip_error _ as refusal) ->
+      if Delimited_event.is_released event then failwith "a refused call released the event";
+      raise refusal
 
 let on_stream =
   [
@@ -27,7 +30,7 @@ let on_event =
     ("Event.query", fun target -> ignore (Event.query target.event));
     ("Event.synchronize", fun target -> Event.synchronize target.event);
     ("Delimited_event.query", fun target -> ignore (Delimited_event.query target.delimited));
-    ("Delimited_event.synchronize", fun target -> Delimited_event.synchronize target.delimited);
+    ("Delimited_event.synchronize", fun target -> synchronize_delimited target.delimited);
     ( "Stream.total_unreleased_unfinished_delimited_events",
       fun target -> ignore (Stream.total_unreleased_unfinished_delimited_events target.stream) );
   ]
@@ -57,7 +60,10 @@ let cases =
   List.concat_map
     (fun mode ->
       let name = Sexplib0.Sexp.to_string (Graph.sexp_of_capture_mode mode) in
-      [ (name, mode, fun f -> f ()); (name ^ " on another thread", mode, on_another_thread) ])
+      [
+        (name, mode, fun f -> f ());
+        (name ^ " on another thread", mode, Test_support.on_another_thread);
+      ])
     Graph.[ GLOBAL; THREAD_LOCAL; RELAXED ]
 
 (* Prints for each call its different results, and the modes and threads that have each. *)

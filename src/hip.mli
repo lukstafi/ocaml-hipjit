@@ -940,7 +940,8 @@ module Graph : sig
         thread. Other captures do not matter to the call, nor it to them.
       - On {!Stream.no_stream}, the call works as usual, and the capture stays valid.
 
-      Once the capture has ended, the same call works again.
+      Once {!end_capture} has ended the capture, the same call works again, unless another open
+      capture has the same effect on it. What {!end_capture} leaves to the caller holds here too.
 
       Waiting for the end of a capture covers none of the following:
       - Captures started by other code, not through this function.

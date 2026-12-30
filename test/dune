@@ -235,7 +235,7 @@
  (modules test_capture_queries)
  (enabled_if
   (<> %{env:HIPJIT_NO_GPU=false} true))
- (libraries hip sexplib0 threads.posix)
+ (libraries hip sexplib0 test_support)
  (action
   (pipe-stdout
    (run %{test})
