@@ -536,23 +536,20 @@ type stream_gate = {
   captures : int Atomic.t;
       (* How many of [open_captures] end with the stream: the begins on it that HIP accepted or has
          not answered, less the ends. A stream that joined another one's capture through an event has
-         none. Negative once [Stream.leave] has destroyed the handle and taken them off
-         [open_captures]. *)
+         none. *)
 }
 
-(* Far enough below zero that the counting of begins and ends that were under way stays there. *)
-let captures_retired = min_int / 2
-
-(* Counts an attempt to begin a capture. It comes before the driver call, after which a finalizer can
-   already do harm, or end the capture. *)
+(* Counts an attempt to begin a capture. It comes before the driver call, after which another thread's
+   finalizer can already do harm, or end the capture. *)
 let count_capture gate =
   Atomic.incr open_captures;
-  if Atomic.fetch_and_add gate.captures 1 < 0 then retire_captures 1
+  Atomic.incr gate.captures
 
-(* Takes off a capture that HIP ended or refused to begin, unless the stream's destruction, by a
-   finalizer or another thread since HIP's answer, has already done so. *)
+(* Takes off a capture that HIP ended or refused to begin, unless the stream's destruction on another
+   domain has done so since HIP's answer. *)
 let uncount_capture gate =
   if Atomic.fetch_and_add gate.captures (-1) > 0 then retire_captures 1
+  else Atomic.incr gate.captures
 
 type stream = {
   args_lifetimes : (lifetime list ref[@sexp.opaque]);
@@ -1178,7 +1175,7 @@ module Stream = struct
     if Atomic.fetch_and_add gate.users (-1) = 1 then (
       let status = Hip.hip_stream_destroy hip_stream in
       (* Also after a refusal: nobody can end the capture of a stream that is marked destroyed. *)
-      retire_captures (Atomic.exchange gate.captures captures_retired);
+      retire_captures (Atomic.exchange gate.captures 0);
       check "hip_stream_destroy" status)
 
   (* Frees memory that was used on a stream, by an explicit [mem_free] or by the allocation's
@@ -1674,14 +1671,10 @@ module Graph = struct
   let begin_capture ?(mode = GLOBAL) stream =
     let hip_stream = live_stream ~func:"Graph.begin_capture" stream in
     (* Each attempt counts by itself, so overlapping calls on one stream add up in any order. *)
-    count_capture stream.gate;
-    let began = ref false in
-    Fun.protect
-      ~finally:(fun () -> if not !began then uncount_capture stream.gate)
-      (fun () ->
-        let status = Hip.hip_stream_begin_capture hip_stream (hip_of_capture_mode mode) in
-        began := is_success status;
-        check "hip_stream_begin_capture" status);
+    check "hip_stream_begin_capture"
+    @@ Hip_ffi.C.begin_capture hip_stream (hip_of_capture_mode mode)
+         ~attempt:(fun () -> count_capture stream.gate)
+         ~refused:(fun () -> uncount_capture stream.gate);
     stream.capture_baseline <- Some !(stream.args_lifetimes)
 
   (* Idempotent, because destroys are both part of the public API and GC finalizers. *)
@@ -1699,18 +1692,15 @@ module Graph = struct
     let baseline = match stream.capture_baseline with Some b -> b | None -> [] in
     stream.capture_baseline <- None;
     let graph = allocate_n hip_graph ~count:1 in
-    let calls = Hip_ffi.C.end_capture (live_stream ~func:"Graph.end_capture" stream) graph in
+    let records = ref [] in
+    let calls =
+      Hip_ffi.C.end_capture (live_stream ~func:"Graph.end_capture" stream) graph ~ended:(fun () ->
+          (* Read before a finalizer, a held release or the hook runs: it can synchronize the stream,
+             which drops these records. *)
+          records := !(stream.args_lifetimes);
+          uncount_capture stream.gate)
+    in
     let status = snd (List.hd calls) in
-    (* Read before the hook runs: it can synchronize the stream, which drops these records. Read
-       after the call, so that the stream is not finalized during it. *)
-    let records = !(stream.args_lifetimes) in
-    (match status with
-    | HIP_SUCCESS | HIP_ERROR_STREAM_CAPTURE_INVALIDATED | HIP_ERROR_STREAM_CAPTURE_UNJOINED ->
-        uncount_capture stream.gate
-    | _ ->
-        (* No capture ended: the stream has none, joined another stream's, or began it on another
-           thread. *)
-        ());
     (* The calls that made the stream usable after an invalidated or unjoined capture. *)
     let report_repair () =
       List.iter (fun (message, status) -> quietly (check message) status) (List.tl calls)
@@ -1720,7 +1710,7 @@ module Graph = struct
       ~release:(fun () -> check "hip_graph_destroy" @@ Hip.hip_graph_destroy !@graph)
       (fun () ->
         (* This can overflow the stack on a long capture, so it runs where the graph is released. *)
-        let captured_lifetimes = lifetimes_since baseline records in
+        let captured_lifetimes = lifetimes_since baseline !records in
         let result = Graph { graph = !@graph; destroyed = Atomic.make false; captured_lifetimes } in
         Gc.finalise (finalize destroy) result;
         result)

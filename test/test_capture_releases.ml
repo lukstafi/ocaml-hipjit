@@ -97,7 +97,7 @@ let case label ?(own = []) kinds scenario =
 
 (* [scenario ~overlap] passes its call to [overlap], which runs [nested] at a later allocation of
    the call each time, until the call has no more. [nested] tells whether it met what the case is
-   about. *)
+   about; so does an exception that it raises for the call. *)
 let overlapping ?(own = []) label kind ~nested scenario =
   report label (fun () ->
       let hits = ref 0 in
@@ -106,7 +106,14 @@ let overlapping ?(own = []) label kind ~nested scenario =
         run_case ~own [ kind ]
           (scenario ~overlap:(fun call ->
                let before = !hits in
-               ran := Test_support.with_nested_at offset ~nested:(fun () -> if nested () then incr hits) call;
+               let nested () =
+                 match nested () with
+                 | met -> if met then incr hits
+                 | exception exn ->
+                     incr hits;
+                     raise exn
+               in
+               ran := Test_support.with_nested_at offset ~nested call;
                !hits > before));
         if !ran && !problems = [] then from (offset + 5)
       in
@@ -258,8 +265,9 @@ let () =
       else (
         values := [];
         collect ()));
-  (* The stream is destroyed at any point of a begin or an end after HIP's answer. The capture is
-     counted off once all the same: the next one holds the release, and its end makes it. *)
+  (* A finalizer destroys the stream, ends its capture or raises, at any point of a begin or an end
+     after HIP's answer. The capture is counted off once all the same: it and the next one hold the
+     release until they end. *)
   let ends stream =
     match Graph.end_capture stream with
     | graph ->
@@ -267,47 +275,83 @@ let () =
         true
     | exception (Hip_error _ | Use_after_free _) -> false
   in
-  (* Whether HIP has begun or ended the capture shows in its answer to a synchronization, which it
-     refuses while the stream is capturing. Before that the stream must stay: the overlapped call
-     would pass the destroyed handle to HIP. *)
+  let is_capturing stream = not (begins stream && ends stream) in
+  (* Not before HIP's answer: the overlapped call would pass the destroyed handle to HIP. *)
   let destroy_if ~capturing stream =
-    let is_capturing =
-      match Stream.synchronize stream with () -> false | exception Hip_error _ -> true
-    in
-    is_capturing = capturing
+    is_capturing stream = capturing
     && (
       (try Stream.destroy stream with Hip_error _ -> ());
       true)
   in
+  let raise_if met = if met then raise Exit else false in
+  let holds_until_its_end stream =
+    collect_during_capture ();
+    end_capture stream
+  in
+  let next_holds stream =
+    calls := [];
+    Graph.begin_capture stream;
+    holds_until_its_end stream
+  in
+  let begin_ stream = Graph.begin_capture stream in
+  let end_ stream = ignore (ends stream) in
   let other = new_stream () in
   List.iter
-    (fun (label, nested, begin_and_end) ->
+    (fun (label, nested, scenario) ->
       let stream = ref other in
       overlapping label memory
         ~nested:(fun () -> nested !stream)
         (fun ~overlap () ->
           stream := new_stream ();
-          begin_and_end ~overlap !stream;
-          calls := [];
-          Graph.begin_capture other;
-          collect_during_capture ();
-          end_capture other))
-    (let overlap_begin ~overlap stream =
-       ignore (overlap (fun () -> Graph.begin_capture stream));
-       ignore (ends stream)
-     and overlap_end ~overlap stream =
-       Graph.begin_capture stream;
-       ignore (overlap (fun () -> ignore (ends stream)))
-     in
-     [
-       ( "end overlapped by the stream's destruction",
-         destroy_if ~capturing:false,
-         overlap_end );
-       ("begin overlapped by the stream's destruction", destroy_if ~capturing:true, overlap_begin);
-       ( "begin overlapped by an end and the stream's destruction",
-         (fun stream -> ends stream && destroy_if ~capturing:false stream),
-         overlap_begin );
-     ]);
+          let overlap call = ignore (overlap (fun () -> try call !stream with Exit -> ())) in
+          scenario ~overlap !stream;
+          (* HIP gets slower with every stream that is left. *)
+          let released = !calls in
+          Stream.destroy !stream;
+          calls := released))
+    [
+      ( "end overlapped by the stream's destruction",
+        destroy_if ~capturing:false,
+        fun ~overlap stream ->
+          begin_ stream;
+          overlap end_;
+          next_holds other );
+      ( "begin overlapped by the stream's destruction",
+        destroy_if ~capturing:true,
+        fun ~overlap stream ->
+          overlap begin_;
+          end_ stream;
+          next_holds other );
+      ( "begin overlapped by an end and the stream's destruction",
+        (fun stream -> ends stream && destroy_if ~capturing:false stream),
+        fun ~overlap stream ->
+          overlap begin_;
+          end_ stream;
+          next_holds other );
+      ( "end overlapped by a finalizer that raises",
+        (fun stream -> raise_if (not (is_capturing stream))),
+        fun ~overlap stream ->
+          begin_ stream;
+          overlap end_;
+          next_holds stream );
+      ( "begin overlapped by a finalizer that raises",
+        (fun stream -> raise_if (is_capturing stream)),
+        fun ~overlap stream ->
+          overlap begin_;
+          holds_until_its_end stream );
+      ( "capture after a begin overlapped by a finalizer that raises",
+        (fun stream -> raise_if (is_capturing stream)),
+        fun ~overlap stream ->
+          overlap begin_;
+          end_ stream;
+          next_holds stream );
+      ( "begin overlapped by an end and a finalizer that raises",
+        (fun stream -> raise_if (ends stream)),
+        fun ~overlap stream ->
+          overlap begin_;
+          end_ stream;
+          next_holds stream );
+    ];
   (* Destroying a context can pop the context stack of the thread, so it does not move to another
      one, and HIP allows it. *)
   let context =

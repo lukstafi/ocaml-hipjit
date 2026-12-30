@@ -24,7 +24,8 @@ typedef hipError_t (*stream_query_fn)(hipStream_t);
 
 /* The functions are a tuple of addresses, in the order of the typedefs. Fills [v_graph], the address
    of a hipGraph_t, and [v_statuses], that of five hipError_t. Returns the number of calls made: end,
-   query (only after an unjoined capture), begin, end, destroy. */
+   query (only after an unjoined capture), begin, end, destroy. The number is negated if no capture
+   ended: the stream has none, joined another stream's, or began it on another thread. */
 value hipjit_hip_end_capture(value v_functions, value v_stream, value v_graph, value v_statuses) {
   end_capture_fn end_capture = (end_capture_fn)Nativeint_val(Field(v_functions, 0));
   begin_capture_fn begin_capture = (begin_capture_fn)Nativeint_val(Field(v_functions, 1));
@@ -39,7 +40,7 @@ value hipjit_hip_end_capture(value v_functions, value v_stream, value v_graph, v
   if (statuses[0] == hipErrorStreamCaptureUnjoined)
     statuses[made++] = stream_query(stream);
   else if (statuses[0] != hipErrorStreamCaptureInvalidated)
-    return Val_int(made);
+    return Val_int(statuses[0] == hipSuccess ? made : -made);
   statuses[made++] = begin_capture(stream, hipStreamCaptureModeRelaxed);
   if (statuses[made - 1] != hipSuccess) return Val_int(made);
   statuses[made++] = end_capture(stream, &empty);

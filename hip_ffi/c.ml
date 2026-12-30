@@ -38,13 +38,38 @@ module Functions = Bindings.Functions (Hipjit_loader.Foreign (struct
   let library = library
 end))
 
+external begin_capture_stub : nativeint * nativeint * nativeint * nativeint -> bool
+  = "hipjit_hip_begin_capture"
+
+(* [hipStreamBeginCapture]: see begin_capture_stubs.c. Runs [attempt] right before the call, and
+   [refused] right after it if HIP did not begin the capture. All that allocates comes before
+   [attempt] or after HIP's answer is settled, so no finalizer can come in between and raise. *)
+let begin_capture stream mode ~attempt ~refused =
+  let open Ctypes in
+  let mode = allocate Types.hip_stream_capture_mode mode in
+  let status = allocate Types.hip_result Bindings_types.HIP_SUCCESS in
+  let address p = raw_address_of_ptr (to_voidp p) in
+  (* Opaque, so that the compiler allocates it here and not at the call. *)
+  let args =
+    Sys.opaque_identity
+      ( Hipjit_loader.symbol_address library "hipStreamBeginCapture",
+        address stream,
+        address mode,
+        address status )
+  in
+  attempt ();
+  if not (begin_capture_stub args) then refused ();
+  ignore (Sys.opaque_identity mode);
+  !@status
+
 external end_capture_stub :
   nativeint * nativeint * nativeint * nativeint -> nativeint -> nativeint -> nativeint -> int
   = "hipjit_hip_end_capture"
 
 (* [hipStreamEndCapture], followed by an empty capture if the capture was invalidated or unjoined:
-   see end_capture_stubs.c. Returns the calls made with their statuses, in order. *)
-let end_capture stream graph =
+   see end_capture_stubs.c. If a capture ended, runs [ended] before anything that allocates, so that
+   no finalizer can come first. Returns the calls made with their statuses, in order. *)
+let end_capture stream graph ~ended =
   let open Ctypes in
   let address p = raw_address_of_ptr (to_voidp p) in
   let symbol = Hipjit_loader.symbol_address library in
@@ -58,12 +83,13 @@ let end_capture stream graph =
   let made =
     end_capture_stub functions (address stream) (address graph) (address (CArray.start statuses))
   in
+  if made > 0 then ended ();
   let unjoined = CArray.get statuses 0 = Bindings_types.HIP_ERROR_STREAM_CAPTURE_UNJOINED in
   let messages =
     ("hip_stream_end_capture" :: (if unjoined then [ "hip_stream_query" ] else []))
     @ [ "hip_stream_begin_capture"; "hip_stream_end_capture"; "hip_graph_destroy" ]
   in
-  List.filteri (fun i _ -> i < made) messages
+  List.filteri (fun i _ -> i < abs made) messages
   |> List.mapi (fun i message -> (message, CArray.get statuses i))
 
 external free_on_own_device_stub :

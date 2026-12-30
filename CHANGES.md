@@ -4,11 +4,11 @@
 
 ### Fixed
 
-- A finalizer or another thread that destroys the stream during `Graph.end_capture` or
-  `Graph.begin_capture`, once HIP has ended or begun the capture, no longer upsets the count of open
-  captures. After such an end, what the garbage collector finalized during a later capture was
-  released at once: HIP refuses that, and it can invalidate the capture. After such a begin, it was
-  never released (#47).
+- A finalizer that runs during `Graph.end_capture` or `Graph.begin_capture`, and that destroys the
+  stream, ends its capture or raises, no longer upsets the count of open captures. When it came right
+  after HIP had ended or begun the capture, what the garbage collector finalized during later
+  captures could be released at once, which HIP refuses and which can invalidate the capture, or
+  could never be released (#47).
 
 - A stream can be used, or captured again, after `Graph.end_capture` raises
   `HIP_ERROR_STREAM_CAPTURE_UNJOINED`, and so can the other streams of the capture. HIP refused work
