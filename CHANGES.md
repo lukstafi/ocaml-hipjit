@@ -9,6 +9,10 @@
   the stream or the event is no part of. `Graph.begin_capture` says when. The behavior is HIP's and
   has not changed (#54).
 
+- The documentation of `Context` says that `Context.create` and `Context.pop_current` do not change
+  the current device, unlike in CUDA, and that `Device.set_current` does. The behavior is HIP's and
+  has not changed (#39).
+
 ### Fixed
 
 - `Stream.destroy` destroys the stream also when a finalizer of the program raises during it. The
