@@ -61,11 +61,9 @@ let refused error f =
 
 (* Runs [scenario], which drops one value of each kind and ends every capture that it begins, and
    compares the clean-up calls: those of the values and [own], the scenario's. *)
-let case label ?(own = []) kinds scenario =
-  (* Before running, so that a crash in the driver names its case. *)
-  Printf.printf "%s: %!" label;
+let run_case ~own kinds scenario =
+  values := [];
   finalized := 0;
-  problems := [];
   List.iter (fun kind -> kind.make ()) kinds;
   collect ();
   calls := [];
@@ -76,7 +74,14 @@ let case label ?(own = []) kinds scenario =
     (Printf.sprintf "expected the calls %s, saw %s" (show (List.rev expected)) (show released))
     (List.sort compare released = List.sort compare expected);
   collect ();
-  require ("released again: " ^ show !calls) (!calls = released);
+  require ("released again: " ^ show !calls) (!calls = released)
+
+let case label ?(own = []) kinds scenario =
+  (* Before running, so that a crash in the driver names its case. *)
+  Printf.printf "%s: %!" label;
+  problems := [];
+  (try run_case ~own kinds scenario
+   with exn -> require ("raised " ^ Printexc.to_string exn) false);
   match !problems with
   | [] -> print_endline "PASS"
   | problems ->
@@ -87,6 +92,15 @@ let on_another_thread f =
   let result = ref (Ok ()) in
   Thread.join (Thread.create (fun () -> try f () with exn -> result := Error exn) ());
   Result.iter_error raise !result
+
+(* Each capture has a stream of its own: ROCm 7.1 refuses work on a stream whose capture was
+   invalidated. They are kept, so that only [begin_and_drop] adds a stream's clean-up. *)
+let streams = ref []
+
+let new_stream () =
+  let stream = Stream.create () in
+  streams := stream :: !streams;
+  stream
 
 let[@inline never] begin_and_drop () = Graph.begin_capture (Stream.create ())
 
@@ -102,7 +116,6 @@ let () =
       ~options:[ "--offload-arch=" ^ attributes.gcn_arch_name ]
       ~with_debug:false
   in
-  let stream = Stream.create () and other = Stream.create () in
   let module_ =
     { make = (fun () -> keep (Module.load_data code)); releases = [ "hip_module_unload" ] }
   in
@@ -132,22 +145,22 @@ let () =
   List.iter
     (fun mode ->
       let name = Sexplib0.Sexp.to_string (Graph.sexp_of_capture_mode mode) in
-      let capture () =
-        Graph.begin_capture ~mode stream;
-        collect_during_capture ();
-        end_capture stream
+      let capture ?(stream = new_stream ()) ?(on_thread = fun f -> f ()) label kinds =
+        case (name ^ ", " ^ label) kinds (fun () ->
+            Graph.begin_capture ~mode stream;
+            on_thread collect_during_capture;
+            end_capture stream)
       in
-      case (name ^ ", module and memory") both capture;
-      case (name ^ ", idle stream") [ idle_stream ] capture;
-      case (name ^ ", pool memory of the capturing stream") (pool_memory stream) capture;
-      case (name ^ ", pool memory of another stream") (pool_memory other) capture;
+      capture "module and memory" both;
+      capture "collected on another thread" ~on_thread:on_another_thread both;
+      capture "idle stream" [ idle_stream ];
+      let stream = new_stream () in
+      capture "pool memory of the capturing stream" ~stream (pool_memory stream);
+      capture "pool memory of another stream" (pool_memory (new_stream ()));
       (* ROCm 7.1 crashes when such memory is freed during a capture. *)
-      case (name ^ ", pool memory of the default stream") (pool_memory Stream.no_stream) capture;
-      case (name ^ ", collected on another thread") both (fun () ->
-          Graph.begin_capture ~mode stream;
-          on_another_thread collect_during_capture;
-          end_capture stream))
+      capture "pool memory of the default stream" (pool_memory Stream.no_stream))
     Graph.[ GLOBAL; THREAD_LOCAL; RELAXED ];
+  let stream = new_stream () and other = new_stream () in
   case "last of two captures" both (fun () ->
       Graph.begin_capture stream;
       Graph.begin_capture other;
@@ -155,12 +168,14 @@ let () =
       end_capture stream;
       require "released before the second capture ended" (!calls = []);
       end_capture other);
+  let stream = new_stream () in
   case "end refused on the wrong thread" both (fun () ->
       Graph.begin_capture stream;
       on_another_thread (fun () ->
           refused "hipErrorStreamCaptureWrongThread" (fun () -> Graph.end_capture stream));
       collect_during_capture ();
       end_capture stream);
+  let stream = new_stream () in
   case "second begin refused" both (fun () ->
       Graph.begin_capture stream;
       refused "hipErrorIllegalState" (fun () -> Graph.begin_capture stream);
@@ -170,6 +185,7 @@ let () =
       refused "hipErrorStreamCaptureUnsupported" (fun () -> Graph.begin_capture Stream.no_stream);
       values := [];
       collect ());
+  let stream = new_stream () in
   case "hook raised after the begin" both (fun () ->
       hip_call_hook := Some (fun ~message:_ ~status:_ -> raise Exit);
       (match Graph.begin_capture stream with
@@ -178,24 +194,23 @@ let () =
       hip_call_hook := Some record_call;
       collect_during_capture ();
       end_capture stream);
-  (* These two need a stream of their own: ROCm 7.1 refuses work on a stream whose capture was
-     invalidated. *)
   let explicit = Deviceptr.mem_alloc ~size_in_bytes in
-  let invalidated = Stream.create () in
+  let stream = new_stream () in
   case "invalidated capture" ~own:[ "hip_free refused" ] both (fun () ->
-      Graph.begin_capture invalidated;
+      Graph.begin_capture stream;
       collect_during_capture ();
       (* An explicit free is not held. *)
       refused "hipErrorStreamCaptureUnsupported" (fun () -> Deviceptr.mem_free explicit);
-      refused "hipErrorStreamCaptureInvalidated" (fun () -> Graph.end_capture invalidated));
+      refused "hipErrorStreamCaptureInvalidated" (fun () -> Graph.end_capture stream));
   Deviceptr.mem_free explicit;
   let destroyed_capturing = [ "hip_stream_synchronize refused"; "hip_stream_destroy" ] in
-  let capturing = Stream.create () in
+  let stream = new_stream () in
   case "capturing stream destroyed" ~own:destroyed_capturing both (fun () ->
-      Graph.begin_capture capturing;
+      Graph.begin_capture stream;
       collect_during_capture ();
-      refused "hipErrorStreamCaptureUnsupported" (fun () -> Stream.destroy capturing));
+      refused "hipErrorStreamCaptureUnsupported" (fun () -> Stream.destroy stream));
   (* The dropped stream does not wait for the other capture, and leaves it valid. *)
+  let stream = new_stream () in
   case "capturing stream collected" ~own:destroyed_capturing both (fun () ->
       Graph.begin_capture stream;
       collect_during_capture ();
@@ -209,10 +224,10 @@ let () =
       begin_and_drop ();
       values := [];
       collect ());
-  ignore (Sys.opaque_identity (ctx, stream, invalidated));
+  ignore (Sys.opaque_identity ctx);
   if !failed then exit 1;
   (* The process can exit during a capture that holds a release. *)
   module_.make ();
-  Graph.begin_capture other;
+  Graph.begin_capture (new_stream ());
   values := [];
   collect ()
