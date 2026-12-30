@@ -4,6 +4,13 @@
 
 ### Fixed
 
+- What a finalizer cannot release during a graph capture is left to a later garbage collection, when
+  no capture is open. The end of the last capture used to release it at once, also when another
+  finalizer had made it reachable again, so memory could be freed while the program or the captured
+  graph used it. A stream made reachable again and captured on kept all later releases waiting for
+  good. `Graph.end_capture` and `Stream.destroy` no longer release what waited: the next collection
+  that finds it does (#60).
+
 - A finalizer that runs during `Graph.end_capture` or `Graph.begin_capture`, and that destroys the
   stream, ends its capture or raises, no longer upsets the count of open captures. When it came right
   after HIP had ended or begun the capture, what the garbage collector finalized during later
@@ -46,11 +53,11 @@
   since the call returns no status. The hook's documentation now says that the calls behind
   `error_name` and `error_string` are not reported (#27).
 
-- What the garbage collector finalizes during a graph capture is released when the last open capture
-  ends. HIP refused such a release, which leaked the resource and could make `Graph.end_capture` fail
-  with `HIP_ERROR_STREAM_CAPTURE_INVALIDATED`; memory allocated on `Stream.no_stream` crashed
-  ROCm 7.1. This covers captures begun by `Graph.begin_capture`, on any thread and in any mode.
-  Explicit releases are unchanged (#26).
+- What the garbage collector finalizes during a graph capture is not released before the last open
+  capture has ended; #60 above says when it is. HIP refused such a release, which leaked the
+  resource and could make `Graph.end_capture` fail with `HIP_ERROR_STREAM_CAPTURE_INVALIDATED`;
+  memory allocated on `Stream.no_stream` crashed ROCm 7.1. This covers captures begun by
+  `Graph.begin_capture`, on any thread and in any mode. Explicit releases are unchanged (#26).
 
 - The finalizer of memory allocated on `Stream.no_stream` frees it on the default stream of the device
   that was current at the allocation. It used the device current at the collection (#26). After an

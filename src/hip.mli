@@ -15,7 +15,13 @@
     Its finalizer always attempts the release.
 
     While a graph capture begun by {!Graph.begin_capture} is open, on any thread and in any mode,
-    most finalizers' releases wait: see {!Graph.begin_capture}.
+    finalizers release only contexts and capturing streams: see {!Graph.begin_capture}.
+
+    A finalizer that the program attaches to a value of this library with [Gc.finalise] can make the
+    value reachable again, but that does not stop this library's finalizer: OCaml runs both after the
+    same collection, usually the program's first. So do not use the value in such a finalizer, or
+    after it, unless a capture stays open until the finalizers of that collection have run. Then the
+    value was not released and is as good as new, except for a context or a capturing stream.
 
     Differences from `cudajit` worth knowing:
     - Device pointers are [void*] on the AMD platform; {!Deviceptr.t} still supports byte-offset
@@ -855,17 +861,29 @@ module Graph : sig
   (** Starts capturing work submitted to the (non-default) stream instead of executing it. [mode]
       defaults to [GLOBAL].
 
-      HIP refuses many releases during a capture, and some of them invalidate it. So what the
-      garbage collector finalizes while a capture is open, on any thread and in any mode, is
-      released when the last open capture ends, by the call that ends it: {!end_capture}, also when
-      it raises, or {!Stream.destroy} of the capturing stream. Collecting a capturing stream
-      destroys it at once, which ends its capture. Contexts are released at once too: HIP allows
-      that during a capture. If the process exits during a capture, what
-      waits is left to the exit, like every value that is still alive then.
+      HIP refuses many releases during a capture, and some of them invalidate it. So while a capture
+      is open, on any thread and in any mode, finalizers release only:
+      - Contexts, which HIP allows.
+      - Capturing streams, since nobody else can end the capture of an unreachable one. The
+        destruction ends it, and other captures stay valid.
 
-      This covers neither of the following:
-      - Captures started by other code, not through this function, and a finalizer's release that
-        another thread is already running when the capture begins.
+      Any other garbage is left to a later garbage collection, and released when its finalizer runs
+      while no capture is open. Which collection that is, is not specified: the end of a capture
+      releases nothing itself, and the next collection can be a minor one, which need not find the
+      garbage. If the process exits first, what waits is left to the exit, like every value that is
+      still alive then.
+
+      A capture is ended by {!end_capture}, also when that raises for an invalidated or unjoined
+      capture, or by {!Stream.destroy} of the capturing stream.
+
+      Waiting for the end of a capture covers none of the following:
+      - Captures started by other code, not through this function.
+      - A finalizer's release that has already started when a capture begins: on another thread, or
+        because {!hip_call_hook} begins the capture when it hears of a call of that release.
+      - Memory that {!Stream.mem_alloc} allocated on the capturing stream during the capture. It
+        belongs to the graph. Once it is freed after the capture, by the finalizer or explicitly,
+        ROCm 7.1 crashes when the graph is instantiated, or refuses to launch it again. Free it by
+        {!Stream.mem_free} during the capture.
       - Explicit releases, such as {!Deviceptr.mem_free}, and the releases that {!hip_call_hook}
         describes. They reach HIP during a capture too, and HIP can refuse them. In
         {!Stream.mem_free} on {!Stream.no_stream} it crashes instead, and so it does in

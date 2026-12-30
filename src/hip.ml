@@ -60,32 +60,30 @@ let rec prepend list item =
    unknown here. *)
 let open_captures = Atomic.make 0
 
-(* The releases that wait for [open_captures] to reach zero, latest first. *)
-let held_releases = Atomic.make []
-
-let run_held_releases () =
-  List.iter (fun release -> release ()) @@ List.rev @@ Atomic.exchange held_releases []
-
 let retire_captures count =
-  if count > 0 && Atomic.fetch_and_add open_captures (-count) = count then run_held_releases ()
+  if count > 0 then ignore (Atomic.fetch_and_add open_captures (-count) : int)
 
-(* A finalizer's release. A driver or hook exception escaping it would surface at an unrelated
-   allocation.
+(* For [Gc.finalise]: releases a value by [cleanup]. A driver or hook exception escaping it would
+   surface at an unrelated allocation.
 
    During a capture HIP refuses to unload a module, free memory or synchronize a stream, which can
-   also invalidate the capture, and a finalizer has no second attempt, so the release waits. It waits
-   for captures of every mode and thread: whichever thread is capturing on the device, in whichever
-   mode, ROCm 7.1 refuses [hipFreeAsync] on another stream, crashes in it on the default stream, and
-   records it into the graph on the capturing stream.
+   also invalidate the capture. So while any capture is open, of every mode and thread, this leaves
+   the value to a later collection, unless it is [exempt]: whichever thread is capturing on the
+   device, in whichever mode, ROCm 7.1 refuses [hipFreeAsync] on another stream, crashes in it on
+   the default stream, and records it into the graph on the capturing stream.
 
-   [cleanup] can run on another thread than the one that collected [value], with another current
+   It does not queue the release: another finalizer can have made the value reachable again, and the
+   program can then use it as before. That goes for a value left to a later collection. One that is
+   released here can have been made reachable by a finalizer of the same collection, with or without
+   captures: [Gc.finalise] cannot tell, and hip.mli warns of it. And since the release runs in a
+   finalizer, no other finalizer of the domain can begin a capture in the middle of it: OCaml does
+   not nest them.
+
+   [cleanup] can run on another thread than the one that dropped [value], with another current
    device and context stack, so it must depend on neither. *)
-let rec finalize cleanup value =
-  if Atomic.get open_captures = 0 then quietly cleanup value
-  else (
-    prepend held_releases (fun () -> finalize cleanup value);
-    (* The last capture can have ended on another thread before this release was in the list. *)
-    if Atomic.get open_captures = 0 then run_held_releases ())
+let rec finalize ?(exempt = fun _ -> false) cleanup value =
+  if Atomic.get open_captures = 0 || exempt value then quietly cleanup value
+  else Stdlib.Gc.finalise (finalize ~exempt cleanup) value
 
 (* Finishes a constructor after its driver call: runs the call's hook, then [own], which wraps the
    handle and registers its finalizer. Until [own] returns nobody else can release what the driver
@@ -1413,14 +1411,14 @@ module Stream = struct
       (fun () ->
         (* Root the arguments independently of the stream. Otherwise a later-registered
            graph or allocation finalizer can run first when both become unreachable together. *)
-        Stdlib.Gc.finalise
-          (fun stream ->
-            (* Nobody can end the capture of an unreachable stream, so waiting for it would never
-               finish. ROCm 7.1 lets the destruction end it, and spares other captures. *)
-            if Atomic.get stream.gate.captures > 0 then quietly destroy stream
-            else finalize destroy stream;
-            ignore (Sys.opaque_identity args_lifetimes))
-          stream;
+        let destroy_dropped stream =
+          destroy stream;
+          keep_alive args_lifetimes
+        in
+        (* Nobody can end the capture of an unreachable stream, so waiting for it would never
+           finish. ROCm 7.1 lets the destruction end it, and spares other captures. *)
+        let exempt stream = Atomic.get stream.gate.captures > 0 in
+        Stdlib.Gc.finalise (finalize ~exempt destroy_dropped) stream;
         stream)
 
   let get_device stream =
@@ -1695,8 +1693,8 @@ module Graph = struct
     let records = ref [] in
     let calls =
       Hip_ffi.C.end_capture (live_stream ~func:"Graph.end_capture" stream) graph ~ended:(fun () ->
-          (* Read before a finalizer, a held release or the hook runs: it can synchronize the stream,
-             which drops these records. *)
+          (* Read before a finalizer or the hook runs: it can synchronize the stream, which drops
+             these records. *)
           records := !(stream.args_lifetimes);
           uncount_capture stream.gate)
     in

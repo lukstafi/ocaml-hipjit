@@ -1,5 +1,6 @@
-(* What the collector finalizes while a graph is captured is released when the last open capture
-   ends, whichever way it ends, and that capture is none the worse for it. *)
+(* What the collector finalizes while a graph is captured is released by a later collection, once
+   the last open capture has ended, whichever way it ends, and that capture is none the worse for
+   it. *)
 open Hip
 
 (* The clean-up calls that HIP accepted or refused since this was last cleared, latest first. *)
@@ -62,9 +63,9 @@ let refused error f =
       let name = error_name status in
       require (Printf.sprintf "expected %s, got %s" error name) (name = error)
 
-(* Runs [scenario], which drops one value of each kind and ends every capture that it begins, and
-   compares the clean-up calls: those of the values and [own], the scenario's. Several values can be
-   finalized in any order. *)
+(* Runs [scenario], which drops one value of each kind and ends every capture that it begins,
+   collects, and compares the clean-up calls: those of the values and [own], the scenario's. Several
+   values can be finalized in any order. *)
 let run_case ~own kinds scenario =
   values := [];
   finalized := 0;
@@ -72,6 +73,7 @@ let run_case ~own kinds scenario =
   collect ();
   calls := [];
   scenario ();
+  collect ();
   let released = !calls in
   let expected = List.rev (own @ List.concat_map (fun kind -> kind.releases) kinds) in
   let comparable = match kinds with [ _ ] -> Fun.id | _ -> List.sort compare in
@@ -216,6 +218,7 @@ let () =
       Graph.begin_capture other;
       collect_during_capture ();
       end_capture stream;
+      collect ();
       require "released before the second capture ended" (!calls = []);
       end_capture other);
   let stream = new_stream () in
@@ -305,6 +308,7 @@ let () =
           stream := new_stream ();
           let overlap call = ignore (overlap (fun () -> try call !stream with Exit -> ())) in
           scenario ~overlap !stream;
+          collect ();
           (* HIP gets slower with every stream that is left. *)
           let released = !calls in
           Stream.destroy !stream;
@@ -427,6 +431,7 @@ let () =
           collect_during_capture ();
           refused "hipErrorStreamCaptureUnsupported" (fun () -> Stream.synchronize stream);
           refused "hipErrorStreamCaptureInvalidated" (fun () -> Graph.end_capture stream);
+          collect ();
           let released = !calls in
           usable "stream" stream;
           usable "joined stream" joined;
@@ -466,6 +471,7 @@ let () =
           unjoin ~mode ~forked stream;
           collect_during_capture ();
           end_unjoined stream;
+          collect ();
           let released = !calls in
           usable "stream" stream;
           usable "forked stream" forked;
@@ -528,6 +534,7 @@ let () =
           if not !captured then Graph.begin_capture ~mode:RELAXED stream;
           collect_during_capture ~at_once:[ "hip_stream_synchronize refused" ] ();
           end_capture stream;
+          collect ();
           let released = !calls in
           Stream.synchronize stream;
           Deviceptr.memcpy_D_to_H ~dst:(Bigarray.genarray_of_array1 read) ~src:target ();
@@ -605,7 +612,107 @@ let () =
       begin_and_drop ();
       values := [];
       collect ());
-  (* The process can exit during a capture that holds a release. *)
+  let stream = new_stream () in
+  case "hook raised after the begin and after the end" both (fun () ->
+      let lost_in call =
+        match call () with
+        | () -> require "the hook's exception was lost" false
+        | exception Exit -> hip_call_hook := Some record_call
+      in
+      hip_call_hook := Some (fun ~message:_ ~status:_ -> raise Exit);
+      lost_in (fun () -> Graph.begin_capture stream);
+      collect_during_capture ();
+      (* The other calls of the hook release nothing, not even after the capture: the graph that HIP
+         returned has no owner until it is destroyed. *)
+      let destroyed = ref false in
+      hip_call_hook :=
+        Some
+          (fun ~message ~status ->
+            record_call ~message ~status;
+            if message = "hip_graph_destroy" then destroyed := true;
+            if message = "hip_stream_end_capture" then (
+              ignore (begins Stream.no_stream);
+              raise Exit));
+      lost_in (fun () -> ignore (Graph.end_capture stream));
+      require "the graph was not destroyed" !destroyed;
+      require ("released by the end of the capture: " ^ show !calls) (!calls = []));
+  (* OCaml does not run a finalizer inside another one, so a capture that one begins cannot come
+     between the calls of a release. The hook makes a collection there, which finds [garbage]. *)
+  let stream = new_stream () in
+  case "release overlapped by a collection" [ idle_stream ] (fun () ->
+      Graph.begin_capture stream;
+      collect_during_capture ();
+      let garbage = Weak.create 1 and in_release = ref false and began = ref false in
+      let begin_later () =
+        require "a capture began in the middle of a release" (not !in_release);
+        began := begins stream
+      in
+      let[@inline never] drop_garbage () =
+        let value = ref 0 in
+        Weak.set garbage 0 (Some value);
+        Gc.finalise_last begin_later value
+      in
+      hip_call_hook :=
+        Some
+          (fun ~message ~status ->
+            record_call ~message ~status;
+            if message = "hip_stream_synchronize" then (
+              in_release := true;
+              drop_garbage ();
+              collect ();
+              require "the collection did not find the garbage" (not (Weak.check garbage 0)))
+            else if message = "hip_stream_destroy" then in_release := false);
+      end_capture stream;
+      collect ();
+      hip_call_hook := Some record_call;
+      require "no capture began after the release" !began;
+      end_capture stream);
+  (* Another finalizer can make a value reachable again. During a capture it is as good as new. The
+     value is dropped with the others. *)
+  let saved_by_finalizer make =
+    let saved = ref None in
+    let[@inline never] add () =
+      let value = make () in
+      Gc.finalise
+        (fun value ->
+          incr finalized;
+          saved := Some value)
+        value;
+      values := Value value :: !values
+    in
+    add ();
+    saved
+  in
+  let[@inline never] use saved f =
+    match !saved with
+    | None -> require "the value was not saved" false
+    | Some value ->
+        saved := None;
+        f value
+  in
+  let stream = new_stream () in
+  case "memory saved by a finalizer is captured" ~own:[ "hip_stream_synchronize"; "hip_free" ] []
+    (fun () ->
+      let saved = saved_by_finalizer (fun () -> Deviceptr.mem_alloc ~size_in_bytes) in
+      Graph.begin_capture stream;
+      collect_during_capture ();
+      use saved (fun ptr ->
+          Stream.launch_kernel spin ~grid_dim_x:1 ~block_dim_x:1 ~shared_mem_bytes:0 stream
+            [ Stream.Tensor ptr ]);
+      let graph = Graph.end_capture stream in
+      (* Leaves the graph alone to retain what it captured. *)
+      Stream.synchronize stream;
+      collect ();
+      require ("freed before the graph: " ^ show !calls) (!calls = [ "hip_stream_synchronize" ]);
+      ignore (Sys.opaque_identity graph));
+  let stream = new_stream () in
+  case "a stream saved by a finalizer begins a capture" ~own:destroyed_capturing both (fun () ->
+      let saved = saved_by_finalizer (fun () -> Stream.create ()) in
+      Graph.begin_capture stream;
+      collect_during_capture ();
+      use saved Graph.begin_capture;
+      end_capture stream);
+  (* The process can exit while a release waits. *)
   report "exit during a capture" (fun () ->
       values := [];
       finalized := 0;
@@ -613,5 +720,5 @@ let () =
       calls := [];
       Graph.begin_capture (new_stream ());
       collect_during_capture ());
-  ignore (Sys.opaque_identity ctx);
+  ignore (Sys.opaque_identity (ctx, spin));
   if !failed then exit 1
