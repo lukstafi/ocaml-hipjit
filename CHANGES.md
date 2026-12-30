@@ -4,6 +4,13 @@
 
 ### Fixed
 
+- What a finalizer cannot release during a graph capture is left to a later garbage collection, when
+  no capture is open. The end of the last capture used to release it at once, also when another
+  finalizer had made it reachable again, so memory could be freed while the program or the captured
+  graph used it. A stream made reachable again and captured on kept all later releases waiting for
+  good. `Graph.end_capture` and `Stream.destroy` no longer release what waited: the next collection
+  that finds it does (#60).
+
 - A finalizer that runs during `Graph.end_capture` or `Graph.begin_capture`, and that destroys the
   stream, ends its capture or raises, no longer upsets the count of open captures. When it came right
   after HIP had ended or begun the capture, what the garbage collector finalized during later
