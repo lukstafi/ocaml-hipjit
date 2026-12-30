@@ -185,9 +185,9 @@ let () =
               keep (Stream.mem_alloc of_stream ~size_in_bytes);
               Stream.synchronize of_stream);
           releases =
-            (* On the default stream of the device of the allocation, then back. *)
+            (* The hook hears of the switches to the allocation's device and back after the free. *)
             (if of_stream == Stream.no_stream then
-             [ "hip_set_device"; "hip_free_async"; "hip_set_device" ]
+             [ "hip_free_async"; "hip_set_device"; "hip_set_device" ]
             else [ "hip_free_async" ]);
         };
       ]
@@ -212,6 +212,15 @@ let () =
       (* ROCm 7.1 crashes when such memory is freed during a capture. *)
       capture "pool memory of the default stream" (pool_memory Stream.no_stream))
     Graph.[ GLOBAL; THREAD_LOCAL; RELAXED ];
+  case "hook raises while default stream memory is freed" (pool_memory Stream.no_stream) (fun () ->
+      hip_call_hook :=
+        Some
+          (fun ~message ~status ->
+            record_call ~message ~status;
+            raise Exit);
+      values := [];
+      collect ();
+      hip_call_hook := Some record_call);
   let stream = new_stream () and other = new_stream () in
   case "last of two captures" both (fun () ->
       Graph.begin_capture stream;

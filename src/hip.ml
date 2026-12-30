@@ -1155,25 +1155,27 @@ module Stream = struct
     free_through stream.stream stream.gate ptr;
     keep_alive stream
 
-  (* Runs a finalizer's [free] with [device] current. No failure of the hook keeps it from running,
-     nor the caller's device from being current again. *)
-  let on_device (Hip_device ordinal) free =
+  (* Runs a finalizer's [free] with device [ordinal] current, then makes the previous device current
+     again. The hook can change the current device, so it hears of the switches only afterwards. *)
+  let on_device ordinal free =
     let open Ctypes in
-    let accepted message status =
-      quietly (check message) status;
-      is_success status
-    in
     let previous = allocate int 0 in
-    if
-      accepted "hip_get_device" (Hip.hip_get_device previous)
-      && accepted "hip_set_device" (Hip.hip_set_device ordinal)
-    then
-      Fun.protect free ~finally:(fun () ->
-          ignore (accepted "hip_set_device" (Hip.hip_set_device !@previous)))
+    if is_success (Hip.hip_get_device previous) then
+      let switched = Hip.hip_set_device ordinal in
+      Fun.protect
+        ~finally:(fun () ->
+          let restored = Hip.hip_set_device !@previous in
+          List.iter (quietly (check "hip_set_device")) [ switched; restored ])
+        (fun () -> if is_success switched then free ())
 
   let mem_alloc stream ~size_in_bytes =
-    let default_of = if stream == no_stream then Some (Device.get_current ()) else None in
     let deviceptr = Ctypes.allocate_n hip_deviceptr ~count:1 in
+    (* The default stream is the current device's. The hook does not hear of a successful query: it
+       could change the device before the allocation. *)
+    let device = Ctypes.(allocate int 0) in
+    if stream == no_stream then (
+      let status = Hip.hip_get_device device in
+      if not (is_success status) then check "hip_get_device" status);
     let status =
       Hip.hip_malloc_async deviceptr (Unsigned.Size_t.of_int size_in_bytes)
         (live_stream ~func:"Stream.mem_alloc" stream)
@@ -1182,9 +1184,10 @@ module Stream = struct
        neither would ever be collected. *)
     let free = free_through stream.stream stream.gate in
     let free =
-      match default_of with
-      | None -> free
-      | Some device -> fun ptr -> on_device device (fun () -> free ptr)
+      if stream == no_stream then
+        let ordinal = Ctypes.(!@device) in
+        fun ptr -> on_device ordinal (fun () -> free ptr)
+      else free
     in
     (* The hook can have destroyed [stream]. [no_stream] is the default stream of whichever device
        is current, which the hook can change, so there [hipFree] finds the device from the
