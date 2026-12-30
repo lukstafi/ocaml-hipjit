@@ -4,6 +4,11 @@
 
 ### Fixed
 
+- The host copies `memcpy_H_to_D` and `memcpy_D_to_H` of `Deviceptr` and `Stream` keep the bigarray
+  alive until the HIP call returns. On its last use, a collection before the call could free the host
+  memory, and a copy to the host then wrote into it. The documentation of the `Stream` copies now says
+  how long the caller must keep the bigarray, also for a copy captured into a graph (#33).
+
 - `Stream.get_device_id` reports its HIP call to `hip_call_hook`, as a success,
   since the call returns no status. The hook's documentation now says that the calls behind
   `error_name` and `error_string` are not reported (#27).

@@ -398,7 +398,8 @@ module Deviceptr : sig
     unit
   (** Copies the bigarray (or its interval) into the device memory. [host_offset] and [length]
       are in numbers of elements; [dst_offset] is in bytes. NOTE: [host_offset] requires
-      [length]. *)
+      [length]. The bigarray is kept alive until the HIP call returns, which is as long as the copy
+      uses it. *)
 
   val memcpy_H_to_D_unsafe : dst:t -> src:unit Ctypes.ptr -> size_in_bytes:int -> unit
   (** Raw pointer variant of {!memcpy_H_to_D}. *)
@@ -412,7 +413,8 @@ module Deviceptr : sig
     unit ->
     unit
   (** Copies from the device memory into the bigarray (or its interval). [host_offset] and
-      [length] are in numbers of elements; [src_offset] is in bytes. *)
+      [length] are in numbers of elements; [src_offset] is in bytes. The bigarray is kept alive
+      until the HIP call returns, which is as long as the copy uses it. *)
 
   val memcpy_D_to_H_unsafe : dst:unit Ctypes.ptr -> src:t -> size_in_bytes:int -> unit
   (** Raw pointer variant of {!memcpy_D_to_H}. *)
@@ -656,7 +658,16 @@ module Stream : sig
     t ->
     unit
   (** Asynchronous version of {!Deviceptr.memcpy_H_to_D}. NOTE: the caller must keep the bigarray
-      and the device pointer alive until the copy completes (e.g. until {!synchronize}). *)
+      and the device pointer alive until the copy completes (e.g. until {!synchronize} returns). The
+      binding keeps them only until the HIP call returns, which can be before the copy is done. If
+      the collector frees the bigarray earlier, HIP reads or writes freed memory, without an error.
+
+      A variable that is still in scope does not keep its value alive after its last use. Use the
+      bigarray after the synchronization, for example with [ignore (Sys.opaque_identity src)].
+
+      A copy captured into a graph (see {!Graph.begin_capture}) uses the bigarray's memory at each
+      launch of the graph. The graph does not retain the bigarray or the device pointer: keep both
+      alive until the last launch completes. *)
 
   val memcpy_D_to_H :
     ?host_offset:int ->

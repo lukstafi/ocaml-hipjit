@@ -196,3 +196,14 @@
   (pipe-stdout
    (run %{test})
    (run ./filter_output.exe))))
+
+(test
+ (name test_dropped_bigarray)
+ (modules test_dropped_bigarray)
+ (enabled_if
+  (<> %{env:HIPJIT_NO_GPU=false} true))
+ (libraries hip)
+ (action
+  (pipe-stdout
+   (run %{test})
+   (run ./filter_output.exe))))

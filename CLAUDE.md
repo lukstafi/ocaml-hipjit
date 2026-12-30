@@ -184,6 +184,9 @@ compile), then with the SDK directory moved away (must start; hiprtc raises `Lib
   the last `Device.primary_ctx_release`, and their clean-ups reach HIP and spare newer memory: by
   finalizers, except for the delimited event and the stream, which are released explicitly. If it
   fails on a new ROCm, clean-ups need cudajit's guard.
+- `test/test_dropped_bigarray` (GPU): each host copy, on the last use of its bigarray and with a
+  collection at every allocation, keeps the bigarray until the HIP call has returned. OCaml 5.0 to
+  5.2 lack `Gc.Memprof`: there it only runs the copies.
 - `test/std_streams` (GPU: the `fclose` needs `hipInit`): installs a `fopencookie` C stderr,
   initializes HIP, restores glibc's stream; an extra output line means the runtime closed the
   program's stream at exit.
