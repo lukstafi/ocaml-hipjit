@@ -173,7 +173,9 @@ compile), then with the SDK directory moved away (must start; hiprtc raises `Lib
 - `test/test_destroyed_stream` (GPU): each operation that takes a stream raises on a destroyed one,
   with no HIP call. Its first pass destroys the stream inside a finalizer's free, which keeps the
   handle valid, so an unguarded operation is reported rather than crashing. A new operation taking a
-  stream goes on its list.
+  stream goes on its list. It sees calls through `hip_call_hook`, so a call that returns no status
+  must be reported as `check "<name>" HIP_SUCCESS` (only `error_name`/`error_string` are exempt: the
+  hook can call them).
 - `test/test_constructor_rollback` (GPU): the release calls HIP receives, in order, when the hook
   raises after each constructor's driver call. A new constructor goes on its list.
 - `test/test_capture_releases` (GPU): the clean-up calls HIP receives for values collected during a
