@@ -40,7 +40,8 @@ library="\(library \(name $id\)$libraries\)"
 executable="\(executable \(name $id\) \(modules \1\)($no_gpu)?"
 stubs='( \(foreign_stubs \(language c\) \(names [^()]*\)( \(flags [^()]*\))?\)( \(link_flags \([^()]*\)\))?)?'
 executable+="$stubs$libraries\)"
-test="\(test \(name $id\) \(modules \1\)$no_gpu$stubs$libraries"
+linux='( \(build_if \(= %\{system\} linux\)\))?'
+test="\(test \(name $id\) \(modules \1\)$linux$no_gpu$stubs$libraries"
 test+=" \(action \(pipe-stdout \(run %\{test\}\)$filter\)\)\)"
 output="\(rule$no_gpu \(action \(with-stdout-to $id\.actual"
 output+=" \(pipe-stdout \(run \./\1\.exe\)$filter\)\)\)\)"

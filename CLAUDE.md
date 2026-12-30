@@ -235,7 +235,7 @@ compile), then with the SDK directory moved away (must start; hiprtc raises `Lib
 - `test/test_event_release` (GPU): HIP destroys a delimited event exactly once when a finalizer raises
   at any allocation of the call that releases it, or HIP refuses once, also if the release comes
   during another call on the event. The hook may miss a destruction, so the test counts them in place
-  of `hipEventDestroy`, which it substitutes in the loader's lookup (`ld --wrap`).
+  of `hipEventDestroy`, which it substitutes in the loader's lookup (`ld --wrap`, so Linux only).
 - `test/test_unfinished_events` (GPU): the event counts of a stream while a kernel runs and after it
   ends. More events are pending than finished, so that counting the finished ones shows.
 - `test/test_constructor_rollback` (GPU): the release calls HIP receives, in order, when the hook

@@ -164,9 +164,13 @@
    (run %{test})
    (run ./filter_output.exe))))
 
+; Linux only: OCaml's linker on Windows, flexlink, has no --wrap.
+
 (test
  (name test_event_release)
  (modules test_event_release)
+ (build_if
+  (= %{system} linux))
  (enabled_if
   (<> %{env:HIPJIT_NO_GPU=false} true))
  (foreign_stubs
