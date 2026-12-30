@@ -35,8 +35,7 @@ let on_event =
       fun target -> ignore (Stream.total_unreleased_unfinished_delimited_events target.stream) );
   ]
 
-let outcome f =
-  match f () with () -> "accepted" | exception Hip_error { status; _ } -> error_name status
+let outcome = Test_support.outcome
 
 (* [begin_] calls [capture], which begins the capture of the stream, and returns the target. [next]
    names a further call on the target before the capture ends. *)

@@ -10,6 +10,10 @@ let on_another_thread f =
   Thread.join (Thread.create (fun () -> try f () with exn -> result := Error exn) ());
   Result.iter_error raise !result
 
+(* What HIP makes of the call. *)
+let outcome f =
+  match f () with () -> "accepted" | exception Hip_error { status; _ } -> error_name status
+
 (* Runs [action] at every allocation of [f]. Without Memprof this only runs [f]. *)
 let at_allocations action f =
   if not has_memprof then f ()

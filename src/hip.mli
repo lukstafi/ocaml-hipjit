@@ -647,6 +647,12 @@ module Stream : sig
       {!mem_free} still works. This is no protection from another domain: except for {!mem_free},
       the caller must ensure that no operation on the stream is running when it is destroyed.
 
+      If the stream is capturing a graph in [GLOBAL] (the default) or [THREAD_LOCAL] mode, end the
+      capture first. If the driver destroys the stream on another thread than the one that began the
+      capture, that one can no longer allocate device memory, and HIP can crash. It can be another
+      thread when this is called there, when the stream is dropped, and in the two cases above in
+      which the destruction waits for a free or another operation: see {!Graph.begin_capture}.
+
       Destroying {!no_stream} is a no-op. *)
 
   val get_device : t -> Device.t
@@ -709,7 +715,7 @@ module Stream : sig
       who knows that the device is done with the memory can call {!Deviceptr.mem_free}. When
       {!destroy} has returned but an earlier free delays the driver destruction, the free is still
       stream-ordered, whether or not the synchronization succeeded. It is safe to destroy the
-      stream on another domain during this call.
+      stream on another domain during this call, unless it is capturing a graph: see {!destroy}.
 
       Do not free on {!no_stream} while any stream is capturing a graph, in any mode and on any
       thread: the process ends with a segmentation fault inside HIP, not with an exception. End the
@@ -947,6 +953,24 @@ module Graph : sig
 
       A capture is ended by {!end_capture}, also when that raises for an invalidated or unjoined
       capture, or by {!Stream.destroy} of the capturing stream.
+
+      In [GLOBAL] or [THREAD_LOCAL] mode, end the capture with {!end_capture} before the stream is
+      destroyed or dropped. The driver must not destroy a stream that is still capturing on another
+      thread than the one that began the capture, and that is hard to ensure:
+      - The stream's finalizer can run on any thread.
+      - {!Stream.destroy} leaves the driver destruction to a thread that is in a call on the stream
+        or is freeing an allocation of it, by {!Stream.mem_free} or a finalizer. So it is enough to
+        call it on the capturing thread only if there is no such other thread.
+
+      Otherwise ROCm 7.1 ends the capture for all threads but the one that began it. For the rest of
+      that thread's life:
+      - HIP refuses {!Deviceptr.mem_alloc} and {!Deviceptr.mem_free} there. It also refuses to
+        query or synchronize an event or a stream other than {!Stream.no_stream}.
+      - Each such refusal writes to memory that HIP has freed. This can crash the process later, or
+        make HIP refuse work on a new stream.
+
+      The binding cannot undo this. On other threads HIP goes on accepting these calls. A capture in
+      [RELAXED] mode has no such limit.
 
       A call that only asks about work, or waits for it, can invalidate a capture. These are
       {!Stream.is_ready}, {!Stream.synchronize}, {!Event.query}, {!Event.synchronize}, and for an

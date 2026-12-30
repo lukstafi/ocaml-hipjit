@@ -211,3 +211,12 @@
  (libraries hip sexplib0 test_support)
  (action
   (run ./filter_output.exe %{exe:test_capture_queries.exe})))
+
+(test
+ (name test_capture_threads)
+ (modules test_capture_threads)
+ (enabled_if
+  (<> %{env:HIPJIT_NO_GPU=false} true))
+ (libraries hip sexplib0 threads.posix test_support)
+ (action
+  (run ./filter_output.exe %{exe:test_capture_threads.exe})))
