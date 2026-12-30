@@ -65,3 +65,40 @@ let end_capture stream graph =
   in
   List.filteri (fun i _ -> i < made) messages
   |> List.mapi (fun i message -> (message, CArray.get statuses i))
+
+external free_on_own_device_stub :
+  nativeint * nativeint * nativeint * nativeint * nativeint * nativeint -> int
+  = "hipjit_hip_free_on_own_device"
+
+(* [hipFreeAsync] on the default stream of the memory's own device: see free_on_own_device_stubs.c.
+   Returns the calls made with their statuses, in order.
+
+   Sets [freed] for the free, and clears it if HIP refuses; does nothing if it is set already. An
+   exception (a finalizer's, at an allocation) leaves it telling whether HIP freed the memory: all
+   that can raise comes before it is set or after HIP's decision is in it. *)
+let free_on_own_device memory ~freed =
+  let open Ctypes in
+  let symbol = Hipjit_loader.symbol_address library in
+  let statuses = CArray.make Types.hip_result 5 in
+  (* Opaque, so that the compiler allocates it here and not at the call. *)
+  let args =
+    Sys.opaque_identity
+      ( symbol "hipPointerGetAttribute",
+        symbol "hipGetDevice",
+        symbol "hipSetDevice",
+        symbol "hipFreeAsync",
+        raw_address_of_ptr memory,
+        raw_address_of_ptr (to_voidp (CArray.start statuses)) )
+  in
+  if not (Atomic.compare_and_set freed false true) then []
+  else
+    let made = free_on_own_device_stub args in
+    if made < 0 then ignore (Atomic.exchange freed false : bool);
+    (if is_null memory then [ "hip_free_async" ]
+     else
+       [
+         "hip_pointer_get_attribute"; "hip_get_device"; "hip_set_device"; "hip_free_async";
+         "hip_set_device";
+       ])
+    |> List.filteri (fun i _ -> i < abs made)
+    |> List.mapi (fun i message -> (message, CArray.get statuses i))

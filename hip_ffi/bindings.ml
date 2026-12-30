@@ -90,6 +90,10 @@ module Functions (F : Ctypes.FOREIGN) = struct
   let hip_free_async =
     F.foreign "hipFreeAsync" F.(hip_deviceptr @-> hip_stream @-> returning E.hip_result)
 
+  let hip_pointer_get_attribute =
+    F.foreign "hipPointerGetAttribute"
+      F.(ptr void @-> E.hip_pointer_attribute @-> hip_deviceptr @-> returning E.hip_result)
+
   let hip_memcpy_H_to_D =
     F.foreign "hipMemcpyHtoD" F.(hip_deviceptr @-> ptr void @-> size_t @-> returning E.hip_result)
 

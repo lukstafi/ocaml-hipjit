@@ -28,7 +28,7 @@ let launch kernel stream ptr =
 let watched =
   [
     "hip_stream_synchronize"; "hip_stream_destroy"; "hip_event_destroy"; "hip_free_async";
-    "hip_free"; "hip_get_device"; "hip_set_device";
+    "hip_free"; "hip_pointer_get_attribute"; "hip_get_device"; "hip_set_device";
   ]
 
 let collect () =
@@ -79,9 +79,9 @@ let[@inline never] record_and_drop kernel =
   Delimited_event.record stream
 
 (* Returns a flag that is set once the allocation was found unreachable. *)
-let[@inline never] drop_on_default_stream finish =
+let[@inline never] drop_allocation alloc finish =
   let collected = ref false in
-  let ptr = Stream.mem_alloc Stream.no_stream ~size_in_bytes in
+  let ptr = alloc ~size_in_bytes in
   Gc.finalise (fun _ -> collected := true) ptr;
   finish ptr;
   collected
@@ -132,20 +132,46 @@ let () =
         drop_after kernel (fun stream ptr ->
             Stream.mem_free stream ptr;
             Stream.destroy stream));
-    (* The first query is the allocation's. The finalizer's own calls are reported after its free. *)
-    let query = "hip_get_device" and switch = "hip_set_device" in
-    let test_on_default_stream name ~accept finish =
-      test name ~accept (fun () ->
-          let collected = drop_on_default_stream finish in
+    (* A free on the default stream makes the memory's own device current, and then the previous
+       one. With one device this shows the calls, not that a free under another device is right. *)
+    let switch = "hip_set_device" in
+    let on_own_device =
+      [ "hip_pointer_get_attribute"; "hip_get_device"; switch; free_async; switch ]
+    in
+    let test_on_default_stream name ?on_call ?(calls = on_own_device)
+        ?(alloc = Stream.mem_alloc Stream.no_stream) finish =
+      test name ?on_call ~accept:[ calls ] (fun () ->
+          let collected = drop_allocation alloc finish in
           collect ();
           if not !collected then failwith (name ^ ": the allocation was not collected"))
     in
-    test_on_default_stream "allocation on the default stream dropped"
-      ~accept:[ [ query; free_async; query; switch; switch ] ]
-      ignore;
-    test_on_default_stream "explicit free on the default stream, then dropped"
-      ~accept:[ [ query; free_async ] ]
-      (Stream.mem_free Stream.no_stream);
+    test_on_default_stream "allocation on the default stream dropped" ignore;
+    let free_on_default = Stream.mem_free Stream.no_stream in
+    test_on_default_stream "explicit free on the default stream, then dropped" free_on_default;
+    test_on_default_stream "explicit free on the default stream of memory from hipMalloc"
+      ~alloc:Deviceptr.mem_alloc free_on_default;
+    let alloc_nothing ~size_in_bytes:_ = Stream.mem_alloc Stream.no_stream ~size_in_bytes:0 in
+    test_on_default_stream "allocation of no bytes on the default stream dropped"
+      ~calls:[ free_async ] ~alloc:alloc_nothing ignore;
+    test_on_default_stream "explicit free of an allocation of no bytes on the default stream"
+      ~calls:[ free_async ] ~alloc:alloc_nothing (fun ptr ->
+        free_on_default ptr;
+        if not (Deviceptr.is_freed ptr) then failwith "the memory is reported as not freed");
+    let other = Stream.create () in
+    test_on_default_stream "explicit free on the default stream of another stream's memory"
+      ~alloc:(Stream.mem_alloc other) free_on_default;
+    Stream.destroy other;
+    (* The free is done, and every call reported, when the first exception reaches the caller. *)
+    let raised = ref 0 in
+    test_on_default_stream "explicit free on the default stream, with a hook that raises"
+      ~on_call:(fun _ ->
+        incr raised;
+        failwith (string_of_int !raised))
+      (fun ptr ->
+        (match free_on_default ptr with
+        | () -> failwith "the hook's exception was lost"
+        | exception Failure first -> if first <> "1" then failwith ("raised exception " ^ first));
+        if not (Deviceptr.is_freed ptr) then failwith "the memory is reported as not freed");
     let event_destroy = "hip_event_destroy" in
     test "event dropped with both"
       ~accept:[ [ sync; event_destroy; destroy; free ] ]

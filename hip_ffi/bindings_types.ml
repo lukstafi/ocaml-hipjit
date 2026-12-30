@@ -276,6 +276,9 @@ let sexp_of_hip_limit = function
   | HIP_LIMIT_PRINTF_FIFO_SIZE -> str_atom "HIP_LIMIT_PRINTF_FIFO_SIZE"
   | HIP_LIMIT_MALLOC_HEAP_SIZE -> str_atom "HIP_LIMIT_MALLOC_HEAP_SIZE"
 
+(* Of [hipPointer_attribute], only what the binding asks for. *)
+type hip_pointer_attribute = HIP_POINTER_ATTRIBUTE_DEVICE_ORDINAL
+
 type hip_stream_capture_mode =
   | HIP_STREAM_CAPTURE_MODE_GLOBAL
   | HIP_STREAM_CAPTURE_MODE_THREAD_LOCAL
@@ -571,6 +574,15 @@ module Types (T : Ctypes.TYPE) = struct
         (HIP_LIMIT_PRINTF_FIFO_SIZE, hip_limit_printf_fifo_size);
         (HIP_LIMIT_MALLOC_HEAP_SIZE, hip_limit_malloc_heap_size);
       ]
+
+  let hip_pointer_attribute_device_ordinal =
+    T.constant "HIP_POINTER_ATTRIBUTE_DEVICE_ORDINAL" T.int64_t
+
+  let hip_pointer_attribute =
+    T.enum ~typedef:true
+      ~unexpected:(fun _ -> HIP_POINTER_ATTRIBUTE_DEVICE_ORDINAL)
+      "hipPointer_attribute"
+      [ (HIP_POINTER_ATTRIBUTE_DEVICE_ORDINAL, hip_pointer_attribute_device_ordinal) ]
 
   (* Context / device scheduling flags (macros). *)
   let hip_device_schedule_auto = T.constant "hipDeviceScheduleAuto" T.int64_t

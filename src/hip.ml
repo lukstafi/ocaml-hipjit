@@ -41,6 +41,16 @@ let check_freed ~func args =
 
 let quietly cleanup value = try cleanup value with _ -> ()
 
+(* Runs [f attempt]: [attempt] runs a step, and a step that raises does not stop the later ones.
+   Then raises the first exception of a step. *)
+let attempting f =
+  let first_error = ref None in
+  f (fun step ->
+      try step ()
+      with exn ->
+        if !first_error = None then first_error := Some (exn, Printexc.get_raw_backtrace ()));
+  match !first_error with None -> () | Some (exn, bt) -> Printexc.raise_with_backtrace exn bt
+
 let rec prepend list item =
   let old = Atomic.get list in
   if not (Atomic.compare_and_set list old (item :: old)) then prepend list item
@@ -863,9 +873,8 @@ module Deviceptr = struct
       check_free handle "hip_free" @@ Hip.hip_free @@ voidp_of_memptr ptr
 
   (* [own_created] for memory that its finalizer frees with [free]. A rollback frees it with
-     [rollback], through a wrapper whose finalizer retries a free that the driver refuses. [report]
-     runs the hook of an earlier call, before the memory is returned or rolled back. *)
-  let own_allocation ?(report = ignore) message status deviceptr ~rollback free =
+     [rollback], through a wrapper whose finalizer retries a free that the driver refuses. *)
+  let own_allocation message status deviceptr ~rollback free =
     let own free () =
       let ptr = memptr_of_voidp Ctypes.(!@deviceptr) in
       let result = Deviceptr { ptr; freed = Atomic.make false } in
@@ -873,12 +882,8 @@ module Deviceptr = struct
       result
     in
     own_created message status
-      ~release:(fun () ->
-        quietly report ();
-        rollback (own rollback ()))
-      (fun () ->
-        report ();
-        own free ())
+      ~release:(fun () -> rollback (own rollback ()))
+      (own free)
 
   let mem_alloc ~size_in_bytes =
     let deviceptr = Ctypes.allocate_n hip_deviceptr ~count:1 in
@@ -1183,68 +1188,51 @@ module Stream = struct
           Printexc.raise_with_backtrace exn bt)
     else if unused || gate.drained then Deviceptr.mem_free ptr
 
-  let mem_free stream ptr =
-    free_through stream.stream stream.gate ptr;
-    keep_alive stream
+  (* Frees on the default stream of the memory's own device, and leaves the current device as it
+     was. HIP takes the NULL stream as the current device's: if that is another device, the free
+     waits for the wrong work, and the memory can be reused while its own device still writes to
+     it. HIP knows the device of all memory, also of [Deviceptr.mem_alloc]'s and of another
+     stream's.
 
-  (* Runs a finalizer's [free] with device [ordinal] current, then makes the previous device current
-     again. The hook can change the current device, so it hears of the other calls only after the
-     free. A hook that runs in another finalizer meanwhile must leave the device as it found it. *)
-  let on_device ordinal free =
-    let open Ctypes in
-    let report message status = quietly (check message) status in
-    let previous = allocate int 0 in
-    let queried = Hip.hip_get_device previous in
-    if not (is_success queried) then report "hip_get_device" queried
-    else
-      let switched = Hip.hip_set_device ordinal in
-      Fun.protect
-        ~finally:(fun () ->
-          let restored = Hip.hip_set_device !@previous in
-          report "hip_get_device" queried;
-          report "hip_set_device" switched;
-          report "hip_set_device" restored)
-        (fun () -> if is_success switched then free ())
+     It switches also when the device is already current: that costs little beside the free, and a
+     machine with one device then tests the switch.
+
+     The hook can raise or change the current device, so it hears of the calls only after the
+     last. *)
+  let free_on_default_stream (Deviceptr { ptr; freed } as handle) =
+    (* No claim, but a repeated free must not raise from the preparations. *)
+    if not (Atomic.get freed) then
+      let calls = Hip_ffi.C.free_on_own_device (voidp_of_memptr ptr) ~freed in
+      attempting (fun attempt ->
+          List.iter (fun (message, status) -> attempt (fun () -> check message status)) calls;
+          (* See [Deviceptr.check_free]. *)
+          keep_alive handle)
+
+  (* What frees an allocation of [stream]. It does not hold the stream itself: see [mem_alloc]. *)
+  let free_on stream =
+    if stream == no_stream then free_on_default_stream
+    else free_through stream.stream stream.gate
+
+  let mem_free stream ptr =
+    free_on stream ptr;
+    keep_alive stream
 
   let mem_alloc stream ~size_in_bytes =
     let deviceptr = Ctypes.allocate_n hip_deviceptr ~count:1 in
-    (* The default stream is the current device's. The hook hears of the query only after the
-       allocation, since it can change the device. *)
-    let device = Ctypes.(allocate int 0) in
-    let unreported = ref None in
-    let report () =
-      let query = !unreported in
-      unreported := None;
-      Option.iter (check "hip_get_device") query
-    in
-    if stream == no_stream then (
-      let queried = Hip.hip_get_device device in
-      unreported := Some queried;
-      if not (is_success queried) then report ());
     let status =
       Hip.hip_malloc_async deviceptr (Unsigned.Size_t.of_int size_in_bytes)
         (live_stream ~func:"Stream.mem_alloc" stream)
     in
     (* The finalizer must not hold [stream]: a launch makes the stream hold the allocation, and
        neither would ever be collected. *)
-    let free = free_through stream.stream stream.gate in
-    let free =
-      if stream == no_stream then (
-        let ordinal = Ctypes.(!@device) in
-        (* After an explicit free there is nothing to switch the device for. This is no claim: [free]
-           still decides who frees. *)
-        fun ptr -> if not (Deviceptr.is_freed ptr) then on_device ordinal (fun () -> free ptr))
-      else free
-    in
-    (* The hook can have destroyed [stream]. [no_stream] is the default stream of whichever device
-       is current, which the hook can change, so there [hipFree] finds the device from the
-       pointer. *)
+    let free = free_on stream in
+    (* The hook can have destroyed [stream]. On [no_stream], [hipFree] does in one call what
+       [free_on_default_stream] needs five for: the memory is unused, so no work must end first. *)
     let rollback =
       if stream == no_stream then Deviceptr.mem_free
       else free_through ~unused:true stream.stream stream.gate
     in
-    if not (is_success status) then quietly report ();
-    Deviceptr.own_allocation ~report "hip_malloc_async" status deviceptr ~rollback free
+    Deviceptr.own_allocation "hip_malloc_async" status deviceptr ~rollback free
 
   let memcpy_H_to_D_unsafe ~dst:(Deviceptr { ptr = dst; freed } as allocation)
       ~(src : unit Ctypes.ptr) ~size_in_bytes stream =
@@ -1369,13 +1357,8 @@ module Stream = struct
   (* Idempotent, because it is both part of the public API and a GC finalizer: only the first
      call destroys the stream. The NULL stream was never created, and must stay usable. *)
   let destroy stream =
-    if stream != no_stream && Atomic.compare_and_set stream.destroyed false true then (
-      let first_error = ref None in
-      let attempt f =
-        try f ()
-        with exn ->
-          if !first_error = None then first_error := Some (exn, Printexc.get_raw_backtrace ())
-      in
+    if stream != no_stream && Atomic.compare_and_set stream.destroyed false true then
+      attempting @@ fun attempt ->
       let synchronized = ref false in
       attempt (fun () ->
           let status = Hip.hip_stream_synchronize stream.stream in
@@ -1388,8 +1371,7 @@ module Stream = struct
       if !(stream.args_lifetimes) <> [] then
         prepend unsynchronized !(stream.args_lifetimes);
       Atomic.decr total_live_streams;
-      attempt (fun () -> leave stream.gate stream.stream);
-      match !first_error with None -> () | Some (exn, bt) -> Printexc.raise_with_backtrace exn bt)
+      attempt (fun () -> leave stream.gate stream.stream)
 
   let create ?(non_blocking = false) ?(lower_priority = 0) () =
     let open Ctypes in

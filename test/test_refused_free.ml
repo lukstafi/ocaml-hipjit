@@ -89,6 +89,59 @@ let test_finalizer capture message alloc free =
       if !calls <> [ true; false ] || not (Deviceptr.is_freed ptr) then
         failwith (message ^ " expected the finalizer to free after the capture"))
 
+(* Memory that was freed behind the binding's back: its finalizer must never run, since HIP can use
+   the address again. *)
+let kept = ref []
+
+(* On the default stream a capture crashes HIP, so the refusal is for memory that HIP does not know:
+   it comes from the query of the memory's device, before the free itself. *)
+let test_default_stream () =
+  let ptr = Deviceptr.mem_alloc ~size_in_bytes:1 in
+  kept := [ ptr ];
+  let address =
+    Ctypes.ptr_of_raw_address (Nativeint.of_string ("0x" ^ Deviceptr.string_of ptr))
+  in
+  (match Hip_ffi.C.Functions.hip_free address with
+  | HIP_SUCCESS -> ()
+  | _ -> failwith "the memory could not be freed directly");
+  let device = Device.get_current () in
+  let query = "hip_pointer_get_attribute" in
+  let calls = ref [] in
+  let hook ~message ~status =
+    calls := (message, is_success status, Deviceptr.is_freed ptr) :: !calls
+  in
+  (* Twice: the retry must reach HIP. *)
+  with_hook hook (fun () ->
+      for _ = 1 to 2 do
+        match Stream.mem_free Stream.no_stream ptr with
+        | () -> failwith "a free of unknown memory succeeded"
+        | exception Hip_error { message; _ } when message = query -> ()
+      done);
+  if !calls <> [ (query, false, false); (query, false, false) ] then
+    failwith "default stream: a refusal must clear the flag before the hook and stop the free";
+  (* An exception at any allocation of the free leaves the flag clear too. *)
+  let raised = ref 0 in
+  let rec from offset =
+    let more =
+      match
+        Test_support.with_nested_at offset
+          ~nested:(fun () -> raise Exit)
+          (fun () -> try Stream.mem_free Stream.no_stream ptr with Hip_error _ -> ())
+      with
+      | more -> more
+      | exception Exit ->
+          incr raised;
+          true
+    in
+    if Deviceptr.is_freed ptr then
+      failwith "default stream: an exception during the free set the flag";
+    if more then from (offset + 5)
+  in
+  from 0;
+  if !raised = 0 then failwith "default stream: no finalizer raised during the free";
+  if Device.get_ordinal (Device.get_current ()) <> Device.get_ordinal device then
+    failwith "default stream: a refusal changed the current device"
+
 let () =
   init ();
   let device = Device.get ~ordinal:0 in
@@ -110,6 +163,7 @@ let () =
       ptr
     in
     test "hip_free_async" alloc (Stream.mem_free stream);
+    test_default_stream ();
     Stream.destroy stream);
   Stream.destroy capture;
   print_endline "Refused frees allow retry and finalizer exceptions stay contained"

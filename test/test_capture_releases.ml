@@ -9,7 +9,7 @@ let watched =
   [
     "hip_module_unload"; "hip_free"; "hip_free_async"; "hip_stream_synchronize";
     "hip_stream_destroy"; "hip_ctx_destroy"; "hip_device_primary_ctx_release"; "hip_get_device";
-    "hip_set_device";
+    "hip_set_device"; "hip_pointer_get_attribute";
   ]
 
 let record_call ~message ~status =
@@ -95,29 +95,6 @@ let report label run =
 let case label ?(own = []) kinds scenario =
   report label (fun () -> run_case ~own kinds scenario)
 
-(* Runs [call] with [nested] in a finalizer that a minor collection starts during it, once [offset]
-   more words are allocated. Whether to try further offsets: not if the call allocated too little for
-   a collection. One that came before the call, for the major heap's sake, says nothing about that:
-   [nested] did not run then, but it can at another offset. *)
-let with_nested_at offset ~nested call =
-  let inside = ref false and collected = ref false in
-  let[@inline never] arm () =
-    Gc.finalise_last
-      (fun () ->
-        collected := true;
-        if !inside then nested ())
-      (ref 0)
-  in
-  Gc.minor ();
-  arm ();
-  while Gc.get_minor_free () > offset do
-    ignore (Sys.opaque_identity (ref 0))
-  done;
-  inside := true;
-  call ();
-  inside := false;
-  !collected
-
 (* [scenario ~overlap] passes its call to [overlap], which runs [nested] at a later allocation of
    the call each time, until the call has no more. [nested] tells whether it met what the case is
    about. *)
@@ -129,7 +106,7 @@ let overlapping ?(own = []) label kind ~nested scenario =
         run_case ~own [ kind ]
           (scenario ~overlap:(fun call ->
                let before = !hits in
-               ran := with_nested_at offset ~nested:(fun () -> if nested () then incr hits) call;
+               ran := Test_support.with_nested_at offset ~nested:(fun () -> if nested () then incr hits) call;
                !hits > before));
         if !ran && !problems = [] then from (offset + 5)
       in
@@ -187,10 +164,12 @@ let () =
               keep (Stream.mem_alloc of_stream ~size_in_bytes);
               Stream.synchronize of_stream);
           releases =
-            (* The hook hears after the free of the query, and of the switches to the allocation's
-               device and back. *)
+            (* With the switches to the memory's own device and back. *)
             (if of_stream == Stream.no_stream then
-             [ "hip_free_async"; "hip_get_device"; "hip_set_device"; "hip_set_device" ]
+             [
+               "hip_pointer_get_attribute"; "hip_get_device"; "hip_set_device"; "hip_free_async";
+               "hip_set_device";
+             ]
             else [ "hip_free_async" ]);
         };
       ]

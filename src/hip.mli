@@ -90,8 +90,8 @@ val hip_call_hook : (message:string -> status:result -> unit) option ref
     finalizer can run at any allocation, also between a change of the device and the call that the
     change is for.
 
-    The queries and switches of the current device that memory on {!Stream.no_stream} needs (see
-    {!Stream.mem_alloc}) are reported only after that memory is allocated or freed. *)
+    The calls behind a free on {!Stream.no_stream} (see {!Stream.mem_free}) are reported only after
+    the last of them, when the previous device is current again. *)
 
 val init : ?flags:int -> unit -> unit
 (** Must be called before any other function. [flags] must be [0]. See
@@ -616,9 +616,8 @@ module Stream : sig
       {!Device.attributes.memory_pools_supported}. The finalizer attempts a stream-ordered free
       and ignores exceptions as in {!Deviceptr.mem_alloc}.
 
-      On {!no_stream} the finalizer frees with the device current that was current at the allocation,
-      whose default stream orders the free, and then makes the previous device current again. It
-      leaves the device alone when the memory is already freed.
+      On {!no_stream} the finalizer frees on the default stream of the memory's own device, as
+      {!mem_free} does.
       During a graph capture, HIP crashes in that free and in an allocation on {!no_stream}: see
       {!mem_free}. The finalizer waits for a capture begun by {!Graph.begin_capture}, unless another
       thread is already running the finalizer when the capture begins. It does not wait for a capture
@@ -639,6 +638,15 @@ module Stream : sig
   val mem_free : t -> Deviceptr.t -> unit
   (** Stream-ordered free with the retry and concurrency rules of {!Deviceptr.mem_free}.
       A successful enqueue leaves {!Deviceptr.is_freed} true.
+
+      On {!no_stream} this frees on the default stream of the device that the memory belongs to,
+      whichever device is current and however the memory was allocated. It asks HIP for that device,
+      makes it current for the free, and then makes the previous device current again, also when HIP
+      refuses the free. If HIP refuses a call before the free, the memory is not freed and the error
+      is raised. {!hip_call_hook} hears of all the calls, and if it raises, the first exception is
+      raised after the last call is reported. An exception from elsewhere, such as a finalizer that
+      runs during the free, never leaves the wrong device current, and never leaves a pointer marked
+      as freed that HIP did not free.
 
       Once the driver has destroyed the stream, this frees by the rule of the allocation's
       finalizer (see {!mem_alloc}): with [hipFree], or not at all if {!destroy} could not

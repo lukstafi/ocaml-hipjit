@@ -4,6 +4,13 @@
 
 ### Fixed
 
+- `Stream.mem_free Stream.no_stream` frees on the default stream of the device that the memory
+  belongs to, and leaves the current device as it was. It used the current device's default stream:
+  if that was another device, the memory could be reused while its own device still wrote to it. The
+  finalizer of memory allocated on `Stream.no_stream` now finds the device in the same way, so
+  `Stream.mem_alloc` no longer queries it. `hip_call_hook` hears of the calls after the last one
+  (#36).
+
 - A stream can be used, or captured again, after `Graph.end_capture` raises
   `HIP_ERROR_STREAM_CAPTURE_INVALIDATED`. HIP refused all further work on it, and the finalizers of
   memory allocated on it did not free that memory. `Graph.end_capture` now begins and ends an empty
