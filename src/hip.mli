@@ -823,7 +823,9 @@ module Stream : sig
   (** Debugging helper: (total, unreleased, unreleased-and-unfinished) delimited events owned by
       the stream. An event is unfinished while {!Delimited_event.query} returns [false], that is,
       while work it captured is still pending. This queries the unreleased events, which can
-      invalidate a graph capture: see {!Graph.begin_capture}. *)
+      invalidate a graph capture: see {!Graph.begin_capture}. The {!hip_call_hook} of a query can
+      release the event, since HIP has answered by then: the event still counts as unreleased, and
+      as unfinished if its work was pending. *)
 
   val get_total_live_streams : unit -> int
   (** Debugging helper: the number of streams created and not yet destroyed. *)
