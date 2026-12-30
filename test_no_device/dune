@@ -35,9 +35,7 @@
  (action
   (with-stdout-to
    provenance_no_device.actual
-   (pipe-stdout
-    (run ./provenance_no_device.exe)
-    (run %{exe:../test/filter_output.exe})))))
+   (run %{exe:../test/filter_output.exe} %{exe:provenance_no_device.exe}))))
 
 (rule
  (alias runtest)
@@ -73,9 +71,7 @@
  (action
   (with-stdout-to
    sdk_probe.actual
-   (pipe-stdout
-    (run ./sdk_probe.exe)
-    (run %{exe:../test/filter_output.exe})))))
+   (run %{exe:../test/filter_output.exe} %{exe:sdk_probe.exe}))))
 
 (rule
  (alias runtest)
@@ -93,9 +89,7 @@
  (action
   (with-stdout-to
    bound_symbols.actual
-   (pipe-stdout
-    (run ./bound_symbols.exe)
-    (run %{exe:../test/filter_output.exe})))))
+   (run %{exe:../test/filter_output.exe} %{exe:bound_symbols.exe}))))
 
 (rule
  (alias runtest)

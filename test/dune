@@ -9,10 +9,13 @@
 
 (executable
  (name filter_output)
- (modules filter_output))
+ (modules filter_output)
+ (libraries unix))
 
-; hipjit finds the HIP libraries itself (see Hipjit_loader), so the rules set no PATH. The
-; filter drops the banner line that amdhip64_*.dll prints to stdout when it loads.
+; hipjit finds the HIP libraries itself (see Hipjit_loader), so the rules set no PATH.
+; filter_output runs the test, so that a failing one's output is shown: dune discards what a failed
+; action sent to a file or a pipe. A test stanza names its program with %{exe:...}, since dune does
+; not build %{test} before the action where it is only an argument.
 
 (rule
  (enabled_if
@@ -20,9 +23,7 @@
  (action
   (with-stdout-to
    saxpy.actual
-   (pipe-stdout
-    (run ./saxpy.exe)
-    (run ./filter_output.exe)))))
+   (run ./filter_output.exe %{exe:saxpy.exe}))))
 
 (rule
  (alias runtest)
@@ -44,9 +45,7 @@
  (action
   (with-stdout-to
    test_graphs.actual
-   (pipe-stdout
-    (run ./test_graphs.exe)
-    (run ./filter_output.exe)))))
+   (run ./filter_output.exe %{exe:test_graphs.exe}))))
 
 (rule
  (alias runtest)
@@ -68,9 +67,7 @@
  (action
   (with-stdout-to
    test_provenance.actual
-   (pipe-stdout
-    (run ./test_provenance.exe)
-    (run ./filter_output.exe)))))
+   (run ./filter_output.exe %{exe:test_provenance.exe}))))
 
 (rule
  (alias runtest)
@@ -98,9 +95,7 @@
  (action
   (with-stdout-to
    std_streams.actual
-   (pipe-stdout
-    (run ./std_streams.exe)
-    (run ./filter_output.exe)))))
+   (run ./filter_output.exe %{exe:std_streams.exe}))))
 
 (rule
  (alias runtest)
@@ -116,9 +111,7 @@
   (<> %{env:HIPJIT_NO_GPU=false} true))
  (libraries hip hip_ffi ctypes test_support)
  (action
-  (pipe-stdout
-   (run %{test})
-   (run ./filter_output.exe))))
+  (run ./filter_output.exe %{exe:test_refused_free.exe})))
 
 (test
  (name test_stream_cleanup)
@@ -127,9 +120,7 @@
   (<> %{env:HIPJIT_NO_GPU=false} true))
  (libraries hip)
  (action
-  (pipe-stdout
-   (run %{test})
-   (run ./filter_output.exe))))
+  (run ./filter_output.exe %{exe:test_stream_cleanup.exe})))
 
 (test
  (name test_finalizers)
@@ -138,9 +129,7 @@
   (<> %{env:HIPJIT_NO_GPU=false} true))
  (libraries hip hiprtc)
  (action
-  (pipe-stdout
-   (run %{test})
-   (run ./filter_output.exe))))
+  (run ./filter_output.exe %{exe:test_finalizers.exe})))
 
 (test
  (name test_dropped_stream)
@@ -149,9 +138,7 @@
   (<> %{env:HIPJIT_NO_GPU=false} true))
  (libraries hip hiprtc test_support)
  (action
-  (pipe-stdout
-   (run %{test})
-   (run ./filter_output.exe))))
+  (run ./filter_output.exe %{exe:test_dropped_stream.exe})))
 
 (test
  (name test_destroyed_stream)
@@ -160,9 +147,7 @@
   (<> %{env:HIPJIT_NO_GPU=false} true))
  (libraries hip hiprtc test_support)
  (action
-  (pipe-stdout
-   (run %{test})
-   (run ./filter_output.exe))))
+  (run ./filter_output.exe %{exe:test_destroyed_stream.exe})))
 
 (test
  (name test_constructor_rollback)
@@ -171,9 +156,7 @@
   (<> %{env:HIPJIT_NO_GPU=false} true))
  (libraries hip hiprtc ctypes sexplib0)
  (action
-  (pipe-stdout
-   (run %{test})
-   (run ./filter_output.exe))))
+  (run ./filter_output.exe %{exe:test_constructor_rollback.exe})))
 
 (test
  (name test_primary_ctx_reset)
@@ -182,9 +165,7 @@
   (<> %{env:HIPJIT_NO_GPU=false} true))
  (libraries hip hiprtc sexplib0)
  (action
-  (pipe-stdout
-   (run %{test})
-   (run ./filter_output.exe))))
+  (run ./filter_output.exe %{exe:test_primary_ctx_reset.exe})))
 
 (test
  (name test_capture_releases)
@@ -193,9 +174,7 @@
   (<> %{env:HIPJIT_NO_GPU=false} true))
  (libraries hip hiprtc sexplib0 threads.posix test_support)
  (action
-  (pipe-stdout
-   (run %{test})
-   (run ./filter_output.exe))))
+  (run ./filter_output.exe %{exe:test_capture_releases.exe})))
 
 (test
  (name test_dropped_bigarray)
@@ -204,9 +183,7 @@
   (<> %{env:HIPJIT_NO_GPU=false} true))
  (libraries hip test_support)
  (action
-  (pipe-stdout
-   (run %{test})
-   (run ./filter_output.exe))))
+  (run ./filter_output.exe %{exe:test_dropped_bigarray.exe})))
 
 (test
  (name test_dropped_pointer)
@@ -215,9 +192,7 @@
   (<> %{env:HIPJIT_NO_GPU=false} true))
  (libraries hip hiprtc ctypes test_support)
  (action
-  (pipe-stdout
-   (run %{test})
-   (run ./filter_output.exe))))
+  (run ./filter_output.exe %{exe:test_dropped_pointer.exe})))
 
 (test
  (name test_unfinished_events)
@@ -226,9 +201,7 @@
   (<> %{env:HIPJIT_NO_GPU=false} true))
  (libraries hip hiprtc test_support)
  (action
-  (pipe-stdout
-   (run %{test})
-   (run ./filter_output.exe))))
+  (run ./filter_output.exe %{exe:test_unfinished_events.exe})))
 
 (test
  (name test_capture_queries)
@@ -237,6 +210,4 @@
   (<> %{env:HIPJIT_NO_GPU=false} true))
  (libraries hip sexplib0 test_support)
  (action
-  (pipe-stdout
-   (run %{test})
-   (run ./filter_output.exe))))
+  (run ./filter_output.exe %{exe:test_capture_queries.exe})))
