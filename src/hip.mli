@@ -22,6 +22,8 @@
     same collection, usually the program's first. So do not use the value in such a finalizer, or
     after it, unless a capture stays open until the finalizers of that collection have run. Then the
     value was not released and is as good as new, except for a context or a capturing stream.
+    None of this concerns a {!Module.t}, a {!Module.func} or a pointer from {!Module.get_global}:
+    the module is unloaded only once no finalizer can make any of them reachable again.
 
     Differences from `cudajit` worth knowing:
     - Device pointers are [void*] on the AMD platform; {!Deviceptr.t} still supports byte-offset
@@ -474,7 +476,8 @@ end
 module Module : sig
   type func
   (** A kernel extracted from a loaded module. The value retains its module, so the module is not
-      unloaded while the kernel is reachable (or queued on a stream). *)
+      unloaded while the kernel is reachable (or queued on a stream), also when a finalizer made it
+      reachable again. *)
 
   val sexp_of_func : func -> Sexplib0.Sexp.t
 
@@ -500,7 +503,8 @@ module Module : sig
 
   val load_data_ex : Hiprtc.compile_to_code_result -> jit_option list -> t
   (** Loads the compiled code object into the current device. The module is unloaded when the
-      result is garbage-collected. *)
+      result is garbage-collected, and not while the result, a {!func} of it or a pointer from
+      {!get_global} is reachable. *)
 
   val load_data : Hiprtc.compile_to_code_result -> t
   (** Same as {!load_data_ex} with no options. *)
