@@ -36,13 +36,14 @@ runs=${1:-20} jobs=${2:-4}
 id='([a-z0-9_]+)'
 no_gpu=' \(enabled_if \(<> %\{env:HIPJIT_NO_GPU=false\} true\)\)'
 libraries='( \(libraries [^()]*\))?'
+filter=' \(run \./filter_output\.exe %\{exe:\1\.exe\}\)'
 library="\(library \(name $id\)$libraries\)"
 executable="\(executable \(name $id\) \(modules \1\)($no_gpu)?"
 executable+="( \(foreign_stubs \(language c\) \(names [^()]*\)\))?$libraries\)"
 test="\(test \(name $id\) \(modules \1\)$no_gpu$libraries"
-test+=" \(action \(run \./filter_output\.exe %\{exe:\1\.exe\}\)\)\)"
+test+=" \(action$filter\)\)"
 output="\(rule$no_gpu \(action \(with-stdout-to $id\.actual"
-output+=" \(run \./filter_output\.exe %\{exe:\1\.exe\}\)\)\)\)"
+output+="$filter\)\)\)"
 compare="\(rule \(alias runtest\)$no_gpu \(action \(diff $id\.expected \1\.actual\)\)\)"
 
 # The stanzas of dune file $1, one a line, with one space before each `(` and none by a `)`. All of
