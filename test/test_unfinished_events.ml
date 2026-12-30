@@ -42,6 +42,7 @@ let () =
   Context.set_current ctx;
   let kernel = compile device in
   let data = Deviceptr.mem_alloc ~size_in_bytes:4 in
+  Deviceptr.memset_d32 data 0 ~length:1;
   let stream = Stream.create () in
   report "no events" stream;
   let released = Delimited_event.record stream in
