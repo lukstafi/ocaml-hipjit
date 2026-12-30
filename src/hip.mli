@@ -872,15 +872,16 @@ module Graph : sig
       An invalidated capture ends, and its stream can be used, or captured again, once this has
       raised; so can the streams that joined the capture. HIP itself would go on refusing work on
       them, including the stream-ordered frees of their allocations. To prevent that, this begins
-      and ends an empty capture on the stream. If HIP refuses that too, only {!Stream.destroy} still
-      works on the stream. A capture that ends with [HIP_ERROR_STREAM_CAPTURE_UNJOINED] leaves its
-      streams refusing work on ROCm 7.1.
+      and ends an empty capture on the stream, in one step for finalizers and for the other threads
+      of the domain. What remains for the caller to prevent:
+      - Another domain must not use the stream during this call, and no HIP call on it may still be
+        running on another thread. Such work can end up in the empty capture and be lost.
+      - A synchronous copy or memset on another thread can invalidate the empty capture too. The
+        stream then goes on refusing work, until {!begin_capture} and this function make an empty
+        capture that ends well.
 
-      The empty capture must not take in other work. So while it is open, a function that would pass
-      the stream to HIP, called from a finalizer, raises [Hip_error] with
-      [HIP_ERROR_STREAM_CAPTURE_INVALIDATED] and that function's name, without calling HIP. Only
-      {!Stream.destroy} works. This is no protection from another domain: the caller must ensure
-      that no operation on the stream is running there during this call.
+      A capture that ends with [HIP_ERROR_STREAM_CAPTURE_UNJOINED] leaves its streams refusing work
+      on ROCm 7.1.
 
       {!hip_call_hook} hears of the calls for the empty capture after that of the refusal. What it
       raises for them is suppressed: this raises the refusal, or what the hook raised for it.

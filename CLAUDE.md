@@ -73,9 +73,10 @@ Bindings to AMD HIP (`amdhip64`) and hiprtc, deliberately mirroring
   clean-up that is not a finalizer's).
 - After `hipStreamEndCapture` returns `hipErrorStreamCaptureInvalidated`, ROCm 7.1 keeps the stream
   marked as invalidated, and streams that joined the capture as capturing: all work and frees on them
-  are refused. An empty capture clears the marks (`Graph.clear_invalidated`), before the held releases
-  run. A finalizer can run between its calls, so `recovering` makes `live_stream` and
-  `Stream.mem_free` refuse the stream meanwhile, and `end_capture` holds the stream's gate.
+  are refused. An empty capture clears the marks, before the held releases run. The C stub
+  `hip_ffi/end_capture_stubs.c` makes all the calls under the runtime lock, so that no finalizer or
+  thread of the domain can reach the empty capture. (Every other HIP call releases the lock.) A
+  binding of a function that registers a host callback would need its no-deadlock argument checked.
 - After `hipErrorStreamCaptureUnjoined` the stream stays marked as capturing, so that a new capture is
   refused too, until e.g. a refused `hipStreamSynchronize` marks it as invalidated; the binding does
   not handle this.

@@ -37,3 +37,31 @@ let library =
 module Functions = Bindings.Functions (Hipjit_loader.Foreign (struct
   let library = library
 end))
+
+external end_capture_stub :
+  nativeint * nativeint * nativeint -> nativeint -> nativeint -> nativeint -> int
+  = "hipjit_hip_end_capture"
+
+(* [hipStreamEndCapture], followed by an empty capture if the capture was invalidated: see
+   end_capture_stubs.c. Returns the calls made with their statuses, in order. *)
+let end_capture stream graph =
+  let open Ctypes in
+  let address p = raw_address_of_ptr (to_voidp p) in
+  let symbol = Hipjit_loader.symbol_address library in
+  let functions =
+    (symbol "hipStreamEndCapture", symbol "hipStreamBeginCapture", symbol "hipGraphDestroy")
+  in
+  let statuses = CArray.make Types.hip_result 4 in
+  let made =
+    end_capture_stub functions (address stream) (address graph) (address (CArray.start statuses))
+  in
+  let messages =
+    [
+      "hip_stream_end_capture";
+      "hip_stream_begin_capture";
+      "hip_stream_end_capture";
+      "hip_graph_destroy";
+    ]
+  in
+  List.filteri (fun i _ -> i < made) messages
+  |> List.mapi (fun i message -> (message, CArray.get statuses i))
