@@ -1,6 +1,6 @@
-(* What asking about a stream or an event, or waiting for it, does to an open graph capture. The
-   golden records what HIP does, which [Graph.begin_capture] in hip.mli describes: if it changes with
-   a new ROCm, so must the description. *)
+(* What asking about a stream or an event, or waiting for it or for the device, does to an open
+   graph capture. The golden records what HIP does, which [Graph.begin_capture] in hip.mli
+   describes: if it changes with a new ROCm, so must the description. *)
 open Hip
 
 (* What the calls are made on. The events are the last ones recorded on the stream. *)
@@ -35,6 +35,9 @@ let on_event =
       fun target -> ignore (Stream.total_unreleased_unfinished_delimited_events target.stream) );
   ]
 
+(* These wait for the current device, so their target is [()]. *)
+let on_device = [ ("Context.synchronize", Context.synchronize) ]
+
 let outcome = Test_support.outcome
 
 (* [begin_] calls [capture], which begins the capture of the stream, and returns the target. [next]
@@ -55,15 +58,18 @@ let run ~mode ~thread ~begin_ ?next call =
   Printf.sprintf "call %s%s, capture %s%s" !called next ended
     (if after = "accepted" then "" else ", call after the capture " ^ after)
 
+let modes = Graph.[ GLOBAL; THREAD_LOCAL; RELAXED ]
+let mode_name mode = Sexplib0.Sexp.to_string (Graph.sexp_of_capture_mode mode)
+
 let cases =
   List.concat_map
     (fun mode ->
-      let name = Sexplib0.Sexp.to_string (Graph.sexp_of_capture_mode mode) in
+      let name = mode_name mode in
       [
         (name, mode, fun f -> f ());
         (name ^ " on another thread", mode, Test_support.on_another_thread);
       ])
-    Graph.[ GLOBAL; THREAD_LOCAL; RELAXED ]
+    modes
 
 (* Prints for each call its different results, and the modes and threads that have each. *)
 let report ?next name begin_ calls =
@@ -85,6 +91,21 @@ let report ?next name begin_ calls =
           Printf.printf "    %s: %s\n%!" where result)
         (List.sort_uniq compare (List.map fst results)))
     calls
+
+(* One call while a capture in each mode is open: does it reach them all? *)
+let report_simultaneous (call_name, call) =
+  Printf.printf "  %s\n%!" call_name;
+  let captures = List.map (fun mode -> (mode, Stream.create ())) modes in
+  List.iter (fun (mode, stream) -> Graph.begin_capture ~mode stream) captures;
+  let called = outcome call in
+  let ended =
+    List.map
+      (fun (mode, stream) ->
+        mode_name mode ^ " capture "
+        ^ outcome (fun () -> Graph.destroy (Graph.end_capture stream)))
+      captures
+  in
+  Printf.printf "    call %s, %s\n%!" called (String.concat ", " ended)
 
 let () =
   init ();
@@ -120,4 +141,7 @@ let () =
   in
   report "another stream" (elsewhere (fun () -> Stream.create ())) (on_stream @ on_event);
   report "the default stream" (elsewhere (fun () -> Stream.no_stream)) (on_stream @ on_event);
+  report "the current device" (fun ~capture _ -> capture ()) on_device;
+  print_endline "the current device, a capture in each mode at once";
+  List.iter report_simultaneous on_device;
   ignore (Sys.opaque_identity ctx)

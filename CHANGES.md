@@ -9,6 +9,10 @@
   the stream or the event is no part of. `Graph.begin_capture` says when. The behavior is HIP's and
   has not changed (#54).
 
+- The documentation says that `Context.synchronize` raises during a graph capture and invalidates
+  every open capture of the process, in any mode and on any thread. The behavior is HIP's and has
+  not changed (#73).
+
 - The documentation of `Context` says that `Context.create` and `Context.pop_current` do not change
   the current device, unlike in CUDA, and that `Device.set_current` does. The behavior is HIP's and
   has not changed (#39).

@@ -76,3 +76,9 @@ the default stream
     any mode and thread: call accepted, capture accepted
   Stream.total_unreleased_unfinished_delimited_events
     any mode and thread: call accepted, capture accepted
+the current device
+  Context.synchronize
+    any mode and thread: call hipErrorStreamCaptureUnsupported, capture hipErrorStreamCaptureInvalidated
+the current device, a capture in each mode at once
+  Context.synchronize
+    call hipErrorStreamCaptureUnsupported, GLOBAL capture hipErrorStreamCaptureInvalidated, THREAD_LOCAL capture hipErrorStreamCaptureInvalidated, RELAXED capture hipErrorStreamCaptureInvalidated

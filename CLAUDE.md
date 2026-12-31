@@ -257,9 +257,9 @@ compile), then with the SDK directory moved away (must start; hiprtc raises `Lib
   `Stream.destroy` is complete when an exception comes at any of its allocations, and that captures
   are counted right when one comes at any allocation of a begin or an end.
 - `test/test_capture_queries` (GPU): what each call that asks about a stream or an event, or waits
-  for it, does to an open capture, by mode, thread and stream. Its golden is HIP's behavior, not
-  ours: if it differs on a new ROCm, change the list at `Graph.begin_capture` in `hip.mli` with it. A
-  new such call goes on its list.
+  for it or for the device, does to an open capture, by mode, thread and stream. Its golden is HIP's
+  behavior, not ours: if it differs on a new ROCm, change the list at `Graph.begin_capture` in
+  `hip.mli` with it. A new such call goes on its list.
 - `test/test_capture_threads` (GPU): what the thread that began a capture can do after the stream
   was destroyed, by mode, thread and way (explicit, handed over to a running free, or finalizer).
   Its golden is HIP's behavior too: if it differs on a new ROCm, change `Graph.begin_capture` and
