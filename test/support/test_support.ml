@@ -113,3 +113,21 @@ let spin_source =
 
 (* What [spin] makes of a zero. *)
 let spin_of_zero = 0x42d42951l
+
+(* Has hipjit load [file], a HIP runtime of the test's own, before any HIP call: the loader takes
+   HIP_PATH before the SDK of the build. Not on Windows, where it takes the system's runtime
+   first. *)
+let use_stub_hip file =
+  let absolute name = Filename.concat (Sys.getcwd ()) name in
+  let sdk = absolute (Filename.remove_extension (Filename.basename file) ^ "_sdk") in
+  let dir = Filename.concat sdk "lib" in
+  List.iter (fun d -> if not (Sys.file_exists d) then Sys.mkdir d 0o755) [ sdk; dir ];
+  let link = Filename.concat dir (Printf.sprintf "libamdhip64.so.%d" Hip_ffi.C.major) in
+  (try Sys.remove link with Sys_error _ -> ());
+  Unix.symlink (absolute file) link;
+  Unix.putenv "HIP_PATH" sdk
+
+(* An [int] variable of that runtime. Fails if another library was loaded. *)
+let stub_variable name =
+  Ctypes.(
+    from_voidp int (ptr_of_raw_address (Hipjit_loader.symbol_address Hip_ffi.C.library name)))

@@ -152,6 +152,35 @@
  (modules two_devices)
  (enabled_if
   (= %{system} linux))
- (libraries hipjit_loader hip_ffi hip ctypes unix test_support)
+ (libraries hip ctypes test_support)
  (action
   (run %{test} %{dep:two_devices_hip.so})))
+
+; Releases of a delimited event during the calls on it, on a stub HIP runtime. Linux only, as above.
+
+(rule
+ (targets event_release_hip.so)
+ (deps event_release_hip.c)
+ (enabled_if
+  (= %{system} linux))
+ (action
+  (run
+   %{cc}
+   -shared
+   -fPIC
+   -D__HIP_PLATFORM_AMD__
+   -I
+   %{env:HIP_PATH=/opt/rocm}/include
+   -o
+   %{targets}
+   %{deps})))
+
+(test
+ (name event_release)
+ (modules event_release)
+ (enabled_if
+  (= %{system} linux))
+ (libraries hip hip_ffi hipjit_loader ctypes ctypes.foreign unix threads.posix
+  test_support)
+ (action
+  (run %{test} %{dep:event_release_hip.so})))

@@ -51,13 +51,13 @@ let attempting f =
         if !first_error = None then first_error := Some (exn, Printexc.get_raw_backtrace ()));
   match !first_error with None -> () | Some (exn, bt) -> Printexc.raise_with_backtrace exn bt
 
-(* Repeats [step] until it returns, then raises what it raised first. Only for a step that nothing
-   but a finalizer makes raise, and each finalizer just once. *)
-let rec insist step =
-  try step ()
+(* Repeats [step value] until it returns, then raises what it raised first. Only for a step that
+   nothing but a finalizer makes raise, and each finalizer just once. *)
+let rec insist step value =
+  try step value
   with exn ->
     let bt = Printexc.get_raw_backtrace () in
-    (try insist step with _ -> ());
+    (try insist step value with _ -> ());
     Printexc.raise_with_backtrace exn bt
 
 let rec prepend list item =
@@ -547,17 +547,19 @@ end
 
 type delimited_event = {
   event : hip_event;
-  mutable is_released : bool;
+  state : Hip_ffi.C.event_state;
   mutable owner : lifetime option;
       (* The stream the event was recorded on, until the event is released: that stream's finalizer
          destroys [event], which must not happen during a HIP call on an event the user kept. *)
 }
 
-let sexp_of_delimited_event { event; is_released; owner = _ } =
+let is_released event = Hip_ffi.C.event_is_released event.state
+
+let sexp_of_delimited_event ({ event; state = _; owner = _ } as delimited) =
   Sexplib0.Sexp.List
     [
       Sexplib0.Sexp.List [ Sexplib0.Sexp.Atom "event"; sexp_of_hip_event event ];
-      Sexplib0.Sexp.List [ Sexplib0.Sexp.Atom "is_released"; sexp_of_bool is_released ];
+      Sexplib0.Sexp.List [ Sexplib0.Sexp.Atom "is_released"; sexp_of_bool (is_released delimited) ];
     ]
 
 let destroy_event event = check "hip_event_destroy" @@ Hip.hip_event_destroy event
@@ -677,7 +679,7 @@ end
 
 type stream = {
   args_lifetimes : (lifetime list ref[@sexp.opaque]);
-  mutable owned_events : delimited_event list;
+  owned_events : delimited_event list Atomic.t;
   destroyed : atomic_bool;
   gate : Gate.t;
   mutable capture_baseline : (lifetime list[@sexp.opaque]) option;
@@ -693,7 +695,10 @@ let sexp_of_stream
     [
       Sexplib0.Sexp.List [ Sexplib0.Sexp.Atom "args_lifetimes"; Sexplib0.Sexp.Atom "<opaque>" ];
       Sexplib0.Sexp.List
-        [ Sexplib0.Sexp.Atom "owned_events"; sexp_of_list sexp_of_delimited_event owned_events ];
+        [
+          Sexplib0.Sexp.Atom "owned_events";
+          sexp_of_list sexp_of_delimited_event (Atomic.get owned_events);
+        ];
       Sexplib0.Sexp.List [ Sexplib0.Sexp.Atom "stream"; Gate.sexp_of_handle gate ];
       Sexplib0.Sexp.List [ Sexplib0.Sexp.Atom "destroyed"; sexp_of_atomic_bool destroyed ];
     ]
@@ -770,11 +775,11 @@ let enqueue ?args ~func stream call =
           (* HIP may have taken the work. If not, this retains [args] for nothing, until the next
              synchronization. *)
           let bt = Printexc.get_raw_backtrace () in
-          insist finish_queued;
+          insist finish_queued ();
           Printexc.raise_with_backtrace exn bt)
 
-let query_event event =
-  match Hip.hip_event_query event with
+(* The answer of a query of an event, from its status. *)
+let check_event_query = function
   | HIP_SUCCESS ->
       check "hip_event_query" HIP_SUCCESS;
       true
@@ -785,60 +790,72 @@ let query_event event =
       check "hip_event_query" error;
       false
 
+(* Every HIP call on a delimited event goes through this: [call] is one of the functions of
+   [Hip_ffi.C] that return [None], without a HIP call, if the event is released. *)
+let on_event event call =
+  let status = call event.state event.event in
+  (* A failed wait for the stream and the event can leave the event with its own finalizer. *)
+  keep_alive event;
+  status
+
+let check_made message = function None -> () | Some status -> check message status
+
+(* The event also forgets its stream if it was released before: an exception can have come between
+   the two. *)
 let release_event event =
-  if not event.is_released then (
-    (* Claim before the FFI can run a finalizer. Publish a refusal before the hook, which
-       can re-enter or raise even on success. *)
-    event.is_released <- true;
-    match Hip.hip_event_destroy event.event with
-    | status ->
-        event.is_released <- is_success status;
-        if event.is_released then event.owner <- None;
-        check "hip_event_destroy" status
-    | exception exn ->
-        event.is_released <- false;
-        raise exn)
+  let status = on_event event Hip_ffi.C.release_event in
+  if is_released event then event.owner <- None;
+  check_made "hip_event_destroy" status
+
+(* For an event that no stream will release later. If HIP refuses, a later collection tries again. *)
+let rec leave_to_finalizer event =
+  if not (is_released event) then
+    Gc.finalise
+      (finalize (fun event ->
+           quietly release_event event;
+           leave_to_finalizer event))
+      event
 
 (* Unlike CUDA, HIP does not require switching to the event's context before destroying it: the
    runtime tracks the owning device internally.
 
-   Can be repeated after an exception that no [attempt] caught. *)
+   For a stream that is being destroyed. Can be repeated after an exception that no [attempt]
+   caught. *)
 let release_events ~attempt ~synchronized stream =
   let release event =
-    if event.is_released then ()
-    else if synchronized then release_event event
-    else (
-      (* Released events count as complete to query and wait. If the stream fence failed,
-         establish completion separately, even if the event's own hook then raises. *)
-      let complete = ref false in
+    (* Released events count as complete to query and wait. If the stream fence failed,
+       establish completion separately, even if the event's own hook then raises. *)
+    let complete = ref (synchronized || is_released event) in
+    if not !complete then
       attempt (fun () ->
-          let status = Hip.hip_event_synchronize event.event in
-          complete := is_success status;
-          check "hip_event_synchronize" status);
-      if !complete then release_event event else Gc.finalise (finalize release_event) event)
+          let status = on_event event Hip_ffi.C.synchronize_event in
+          complete := Option.fold ~none:true ~some:is_success status;
+          check_made "hip_event_synchronize" status);
+    if !complete then release_event event
   in
-  let rec release_all () =
-    match stream.owned_events with
-    | [] -> ()
-    | event :: others ->
-        let step () = release event in
-        (* Before the step: if a finalizer raises in it, HIP can have destroyed the event, and a
-           repetition must not destroy it again. *)
-        stream.owned_events <- others;
-        attempt step;
-        release_all ()
-  in
-  release_all ()
+  List.iter
+    (fun event ->
+      attempt (fun () -> release event);
+      leave_to_finalizer event)
+    (Atomic.get stream.owned_events);
+  Atomic.set stream.owned_events []
 
-let release_stream stream =
+let rec retain_events keep stream =
+  let events = Atomic.get stream.owned_events in
+  if not (Atomic.compare_and_set stream.owned_events events (List.filter keep events)) then
+    retain_events keep stream
+
+(* Follows a synchronization. [events] are those that the stream had before it: the work of a later
+   one can still be pending. *)
+let release_stream stream ~events =
   stream.args_lifetimes := [];
-  List.iter release_event stream.owned_events;
-  stream.owned_events <- []
+  List.iter release_event events;
+  retain_events (fun event -> not (is_released event)) stream
 
 let no_stream =
   {
     args_lifetimes = ref [];
-    owned_events = [];
+    owned_events = Atomic.make [];
     destroyed = Atomic.make false;
     gate = Gate.create Ctypes.(coerce (ptr void) hip_stream null);
     capture_baseline = None;
@@ -934,8 +951,9 @@ module Context = struct
   (* Synchronizes the current device (HIP deprecates [hipCtxSynchronize]; for primary-context usage
      the semantics coincide). *)
   let synchronize () =
+    let events = Atomic.get no_stream.owned_events in
     check "hip_device_synchronize" @@ Hip.hip_device_synchronize ();
-    release_stream no_stream
+    release_stream no_stream ~events
 
   type limit = STACK_SIZE | PRINTF_FIFO_SIZE | MALLOC_HEAP_SIZE
 
@@ -1477,10 +1495,12 @@ module Stream = struct
     let totals =
       List.fold_left
         (fun (tot, unr, unf) e ->
-          (* Read once: a hook of the query can release the event. *)
-          if e.is_released then (tot + 1, unr, unf)
-          else (tot + 1, unr + 1, if query_event e.event then unf else unf + 1))
-        (0, 0, 0) stream.owned_events
+          (* From HIP's answer alone: a hook of the query can release the event. *)
+          match on_event e Hip_ffi.C.query_event with
+          | None -> (tot + 1, unr, unf)
+          | Some status -> (tot + 1, unr + 1, if check_event_query status then unf else unf + 1))
+        (0, 0, 0)
+        (Atomic.get stream.owned_events)
     in
     keep_alive stream;
     totals
@@ -1564,7 +1584,7 @@ module Stream = struct
     in
     (* From the claim until [give_up] is done, whatever allocates is inside [insist]. *)
     if stream != no_stream && Atomic.compare_and_set stream.destroyed false true then
-      match insist release with
+      match insist release () with
       | () -> attempt give_up
       | exception exn ->
           let bt = Printexc.get_raw_backtrace () in
@@ -1586,7 +1606,7 @@ module Stream = struct
     let stream =
       {
         args_lifetimes;
-        owned_events = [];
+        owned_events = Atomic.make [];
         destroyed = Atomic.make false;
         gate = Gate.create ?destruction !@stream;
         capture_baseline = None;
@@ -1634,9 +1654,10 @@ module Stream = struct
         true
 
   let synchronize stream =
+    let events = Atomic.get stream.owned_events in
     check "hip_stream_synchronize"
     @@ with_live_stream ~func:"Stream.synchronize" stream Hip.hip_stream_synchronize;
-    release_stream stream
+    release_stream stream ~events
 
   let memcpy_D_to_H_unsafe ~(dst : unit Ctypes.ptr)
       ~src:(Deviceptr { ptr = src; freed } as allocation) ~size_in_bytes stream =
@@ -1727,9 +1748,10 @@ module Event = struct
 
   let destroy event = destroy_event event
 
-  (* [own] makes somebody responsible for destroying the event. The event is destroyed here if [own]
-     raises. *)
-  let create_event ?(blocking_sync = false) ?(enable_timing = false) ?(interprocess = false) own =
+  (* [own] makes somebody responsible for destroying the event. If it raises, [release] destroys the
+     event, given where its handle is. *)
+  let create_event ?(blocking_sync = false) ?(enable_timing = false) ?(interprocess = false)
+      ?(release = fun event -> destroy Ctypes.(!@event)) own =
     let open Ctypes in
     let event = allocate_n hip_event ~count:1 in
     let status =
@@ -1737,7 +1759,7 @@ module Event = struct
         (uint_of_hip_event_flags ~blocking_sync ~enable_timing ~interprocess)
     in
     own_created "hip_event_create_with_flags" status
-      ~release:(fun () -> destroy !@event)
+      ~release:(fun () -> release event)
       (fun () -> own !@event)
 
   let create ?blocking_sync ?enable_timing ?interprocess () =
@@ -1751,7 +1773,7 @@ module Event = struct
     check "hip_event_elapsed_time" @@ Hip.hip_event_elapsed_time result start end_;
     !@result
 
-  let query = query_event
+  let query event = check_event_query (Hip.hip_event_query event)
 
   let record event stream =
     check "hip_event_record"
@@ -1770,35 +1792,51 @@ module Delimited_event = struct
 
   let sexp_of_t = sexp_of_delimited_event
 
-  (* A failed stream and event wait can leave the wrapper with its own finalizer. Keep
-     that wrapper alive while HIP is using its handle, even on the caller's last use. *)
   let query event =
-    let ready = event.is_released || Event.query event.event in
-    ignore (Sys.opaque_identity event);
-    ready
+    match on_event event Hip_ffi.C.query_event with
+    | None -> true
+    | Some status -> check_event_query status
 
   let record ?blocking_sync ?interprocess stream =
-    check_freed ~func:"Delimited_event.record" [ ("stream", stream.destroyed) ];
-    Event.create_event ?blocking_sync ~enable_timing:false ?interprocess (fun event ->
+    let check_stream () =
+      check_freed ~func:"Delimited_event.record" [ ("stream", stream.destroyed) ]
+    in
+    check_stream ();
+    let state = Hip_ffi.C.new_event_state () in
+    (* Not by [destroy]: the stream can release the event too, once it owns it. *)
+    let roll_back event =
+      let event = { event = Ctypes.(!@event); state; owner = None } in
+      quietly release_event event;
+      retain_events (fun owned -> owned.state != state) stream;
+      leave_to_finalizer event
+    in
+    (* Nobody else has the event if a finalizer raises in the middle. *)
+    let release = insist roll_back in
+    Event.create_event ?blocking_sync ~enable_timing:false ?interprocess ~release (fun event ->
         Event.record event stream;
-        (* The recording hook can destroy the stream, which then no longer releases its events. *)
-        check_freed ~func:"Delimited_event.record" [ ("stream", stream.destroyed) ];
-        let result = { event; is_released = false; owner = Some (Remember stream) } in
-        stream.owned_events <- result :: stream.owned_events;
+        let result = { event; state; owner = Some (Remember stream) } in
+        prepend stream.owned_events result;
+        (* If the stream was destroyed meanwhile, also by the recording hook, it may no longer have
+           released this event. *)
+        check_stream ();
         result)
 
   let synchronize event =
-    if not event.is_released then (
-      Event.synchronize event.event;
-      release_event event)
+    check_made "hip_event_synchronize" (on_event event Hip_ffi.C.synchronize_event);
+    release_event event
 
   let wait stream event =
-    if not event.is_released then (
-      check_freed ~func:"Delimited_event.wait" [ ("stream", stream.destroyed) ];
-      Event.wait stream event.event);
-    ignore (Sys.opaque_identity event)
+    if not (is_released event) then (
+      let made = ref None in
+      let wait handle =
+        made := on_event event (Hip_ffi.C.wait_event handle);
+        (* Without a HIP call no work was queued, and the hook does not hear of this. *)
+        Option.value !made ~default:HIP_SUCCESS
+      in
+      ignore (enqueue ~func:"Delimited_event.wait" stream wait : result);
+      check_made "hip_stream_wait_event" !made)
 
-  let is_released event = event.is_released
+  let is_released = is_released
 end
 
 module Graph = struct

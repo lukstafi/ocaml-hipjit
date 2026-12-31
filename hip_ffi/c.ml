@@ -155,3 +155,45 @@ let free_on_own_device memory ~freed =
        ])
     |> List.filteri (fun i _ -> i < abs made)
     |> List.mapi (fun i message -> (message, CArray.get statuses i))
+
+(* Whether a delimited event is released, and the lock that makes one step of testing this and the
+   HIP call: see event_stubs.c. *)
+type event_state
+
+external new_event_state : unit -> event_state = "hipjit_hip_new_event_state"
+external event_is_released : event_state -> bool = "hipjit_hip_event_is_released" [@@noalloc]
+
+external use_event_stub : nativeint -> event_state -> nativeint -> nativeint -> int
+  = "hipjit_hip_use_event"
+
+external wait_event_stub : nativeint -> event_state -> nativeint -> nativeint -> nativeint -> int
+  = "hipjit_hip_wait_event"
+
+external release_event_stub : nativeint -> event_state -> nativeint -> nativeint -> int
+  = "hipjit_hip_release_event"
+
+(* Runs [stub] and returns HIP's answer, or [None] if the event was released before, so that HIP was
+   not called. Allocates nothing after a success, so that no finalizer can keep the caller from
+   hearing of it. *)
+let on_event name stub state (event : Bindings_types.hip_event) =
+  let open Ctypes in
+  let status = allocate Types.hip_result Bindings_types.HIP_SUCCESS in
+  let address p = raw_address_of_ptr (to_voidp p) in
+  let made =
+    stub (Hipjit_loader.symbol_address library name) state (address event) (address status)
+  in
+  ignore (Sys.opaque_identity status);
+  if made = 0 then None
+  else if made = 1 then Some Bindings_types.HIP_SUCCESS
+  else Some !@status
+
+let query_event = on_event "hipEventQuery" use_event_stub
+let synchronize_event = on_event "hipEventSynchronize" use_event_stub
+
+let wait_event (stream : Bindings_types.hip_stream) =
+  let stream = Ctypes.(raw_address_of_ptr (to_voidp stream)) in
+  on_event "hipStreamWaitEvent" (fun f state event status ->
+      wait_event_stub f state event status stream)
+
+(* Destroys the event and marks it as released, unless HIP refuses. *)
+let release_event = on_event "hipEventDestroy" release_event_stub

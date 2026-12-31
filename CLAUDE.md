@@ -71,11 +71,16 @@ Bindings to AMD HIP (`amdhip64`) and hiprtc, deliberately mirroring
   exception can come at any call, not only at an allocation, so this bookkeeping is made to be
   repeated: do not count what has to balance. Check the status after
   the hold, not in it, so that a hook which destroys the stream has HIP do it at once.
-  Left out: a delimited event has no such hold, so a release during a call on it, also by the
-  destruction of its stream, still gives HIP a destroyed event (`hip.mli` warns of it). A use count
-  and a retry after HIP refuses were tried for #56 and taken out again: each review found another way
-  to lose the event or to destroy it early. Between HIP's answer to a constructor and its
-  `own_created`, add no allocation: a finalizer that raises there loses the resource.
+  Between HIP's answer to a constructor and its `own_created`, add no allocation: a finalizer that
+  raises there loses the resource.
+- A delimited event has a reader-writer lock in C (`hip_ffi/event_stubs.c`): a call on the event
+  holds it shared over the test of the released mark and the HIP call, a release holds it exclusively
+  and sets the mark right after HIP's answer. It is only held without the runtime lock and with no
+  OCaml code running, so no finalizer can wait for its own thread, and `Gate` and the capture stubs
+  never wait for it. Every HIP call on a delimited event goes through `on_event`, and a rollback of
+  `record` through the same release. Not a use count: with one (#56) a destruction that HIP refused
+  could lose the event. Here the event is just unreleased. A synchronization releases the events its
+  stream had before it, so read the list first; the list changes only by compare-and-set.
 - A finalizer's release goes through `finalize`. While `open_captures` is not zero, it attaches
   itself to the value again with `Gc.finalise` and leaves it to a later collection: HIP refuses most
   releases during a graph capture, and ROCm 7.1 refuses `hipFreeAsync` whichever thread captures in
@@ -219,6 +224,10 @@ compile), then with the SDK directory moved away (must start; hiprtc raises `Lib
   reaches the right device's stream. The stub has the functions that this test calls and is no
   general fake of HIP: do not grow it for other tests. A change to which HIP functions such a free or
   allocation calls has to be made in the stub too.
+- `test_no_device/event_release` (Linux): a delimited event released at each allocation of each call
+  on it, and while another thread is inside the HIP call, on a stub HIP runtime that counts misused
+  events (`event_release_hip.c`): the real one may survive a misuse, and cannot be held in a call. A
+  new call on a delimited event goes on its list. The rule on the other stub applies to this one.
 - `test/`: GPU tests, skipped when `HIPJIT_NO_GPU=true`. Rules run each test with
   `filter_output.exe <test>`, which drops the `HIP Library Path:` banner that `amdhip64_*.dll`
   prints to stdout on load, and sends a failing test's stdout to stderr, because dune does not show
@@ -277,6 +286,8 @@ compile), then with the SDK directory moved away (must start; hiprtc raises `Lib
   its global's pointer is reachable, also when a finalizer made that value reachable again. Its
   pointers are to a global of a module that the test keeps, so a failing case touches no freed
   memory. `test/support` holds what the tests share.
+- `test/test_event_domains` (GPU, OCaml 5): two domains use and release the same delimited events at
+  once, also those of a stream that one of them destroys. Where they meet is left to chance.
 - `test/std_streams` (GPU: the `fclose` needs `hipInit`): installs a `fopencookie` C stderr,
   initializes HIP, restores glibc's stream; an extra output line means the runtime closed the
   program's stream at exit.
