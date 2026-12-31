@@ -12,7 +12,7 @@
 # what each such run wrote, or how it differs, below the line that names it.
 #
 # Refuses, before it runs a test:
-# - any system but Linux;
+# - any system but Linux, and OCaml 4, for which dune does not build test_event_domains;
 # - a stanza of test/dune that does not have, in full, one of the forms below: an executable, a
 #   `test`, the rule that makes <name>.actual from <name>.exe, and the rule that compares
 #   <name>.expected with it. Spacing and `;` comments are free; strings and block comments are not;
@@ -40,7 +40,8 @@ filter=' \(run \./filter_output\.exe %\{exe:\1\.exe\}\)'
 library="\(library \(name $id\)$libraries\)"
 executable="\(executable \(name $id\) \(modules \1\)($no_gpu)?"
 executable+="( \(foreign_stubs \(language c\) \(names [^()]*\)\))?$libraries\)"
-test="\(test \(name $id\) \(modules \1\)$no_gpu$libraries"
+ocaml_5='( \(build_if \(>= %\{ocaml_version\} 5\.0\)\))?'
+test="\(test \(name $id\) \(modules \1\)$ocaml_5$no_gpu$libraries"
 test+=" \(action$filter\)\)"
 output="\(rule$no_gpu \(action \(with-stdout-to $id\.actual"
 output+="$filter\)\)\)"

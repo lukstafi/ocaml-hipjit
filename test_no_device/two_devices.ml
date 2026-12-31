@@ -4,22 +4,7 @@
 
 open Hip
 
-(* The loader takes HIP_PATH before the SDK of the build. *)
-let use_stub file =
-  let absolute name = Filename.concat (Sys.getcwd ()) name in
-  let sdk = absolute "two_devices_sdk" in
-  let dir = Filename.concat sdk "lib" in
-  List.iter (fun d -> if not (Sys.file_exists d) then Sys.mkdir d 0o755) [ sdk; dir ];
-  let link = Filename.concat dir (Printf.sprintf "libamdhip64.so.%d" Hip_ffi.C.major) in
-  (try Sys.remove link with Sys_error _ -> ());
-  Unix.symlink (absolute file) link;
-  Unix.putenv "HIP_PATH" sdk
-
-(* A variable of the stub. Fails if another library was loaded. *)
-let stub name =
-  Ctypes.(
-    from_voidp int (ptr_of_raw_address (Hipjit_loader.symbol_address Hip_ffi.C.library name)))
-
+let stub = Test_support.stub_variable
 let set_device ordinal = Device.set_current (Device.get ~ordinal)
 let current_device () = Device.get_ordinal (Device.get_current ())
 
@@ -112,7 +97,7 @@ let test_exceptions name ~refuse alloc =
   if !raised = 0 then failwith (name ^ ": no finalizer raised during the free")
 
 let () =
-  use_stub Sys.argv.(1);
+  Test_support.use_stub_hip Sys.argv.(1);
   init ();
   let stream_memory size_in_bytes () = Stream.mem_alloc Stream.no_stream ~size_in_bytes in
   let device_memory () = Deviceptr.mem_alloc ~size_in_bytes:1 in

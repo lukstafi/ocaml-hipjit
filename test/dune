@@ -220,3 +220,15 @@
  (libraries hip sexplib0 threads.posix test_support)
  (action
   (run ./filter_output.exe %{exe:test_capture_threads.exe})))
+
+(test
+ (name test_event_domains)
+ (modules test_event_domains)
+ ; OCaml 4 has no [Domain], and [enabled_if] alone would still build the test.
+ (build_if
+  (>= %{ocaml_version} 5.0))
+ (enabled_if
+  (<> %{env:HIPJIT_NO_GPU=false} true))
+ (libraries hip unix)
+ (action
+  (run ./filter_output.exe %{exe:test_event_domains.exe})))

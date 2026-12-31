@@ -620,8 +620,8 @@ module Stream : sig
 
       A finalizer of the program that raises during this does not stop it either, unless it raises
       before the first step: then the stream is as it was. Otherwise the exception can cost the
-      step that it interrupts: a synchronization then counts as failed, an event is perhaps never
-      released, and {!hip_call_hook} perhaps does not hear of the call. If a step fails as well, a
+      step that it interrupts: a synchronization then counts as failed, an event is perhaps only
+      released by its finalizer, and {!hip_call_hook} perhaps does not hear of the call. If a step fails as well, a
       direct call raises either exception. This holds for native code. In bytecode, where OCaml can
       run a finalizer at any function call, the exception can still keep HIP from ever destroying
       the stream, or leave its capture counted as open, so that finalizers release nothing for the
@@ -633,7 +633,8 @@ module Stream : sig
       If HIP fails to confirm completion, the binding keeps outstanding arguments and launched
       graph executables alive for the rest of the process, since work may outlive the stream.
       In that case each owned event is synchronized separately before release. If that wait
-      also fails, the event remains usable and its finalizer takes over cleanup.
+      also fails, or HIP refuses to destroy the event, the event remains usable and its finalizer
+      takes over cleanup.
 
       If {!mem_free} or the finalizer of one of the stream's allocations is freeing at the same
       time, the driver destruction happens when that free is done, and {!mem_free} raises its error.
@@ -641,9 +642,8 @@ module Stream : sig
       Any other operation on the stream also completes first if this is called during it, as a
       finalizer of the program can do at an allocation inside the operation. The operation then
       waits for the work that it queued before the driver destroys the stream. It does not raise the
-      errors of these steps, which only {!hip_call_hook} hears of. This does not
-      protect the stream's own delimited events, which are destroyed at once: see
-      {!Delimited_event}.
+      errors of these steps, which only {!hip_call_hook} hears of. The stream's own delimited
+      events do not wait for the end of the operation: see {!Delimited_event}.
 
       Once destruction starts, every function that would pass the stream to HIP raises
       {!Use_after_free} instead, also when called from a hook during the destruction. Only
@@ -670,7 +670,7 @@ module Stream : sig
 
   val synchronize : t -> unit
   (** Blocks until the stream's tasks complete; releases kernel-argument lifetimes and the
-      stream's {!Delimited_event}s.
+      stream's {!Delimited_event}s, except for one that is recorded during this call.
 
       During a graph capture, HIP can refuse this and invalidate the capture, also that of another
       stream: see {!Graph.begin_capture}. *)
@@ -878,15 +878,20 @@ end
     recorded on: the stream also releases them on {!Stream.synchronize}. An event keeps its stream
     alive until it is released.
 
-    A release destroys the event at once, also during another call on it. So the caller must ensure
-    that no {!Delimited_event.query}, {!Delimited_event.wait}, {!Delimited_event.synchronize} or
-    {!Stream.total_unreleased_unfinished_delimited_events} is using the event when it is released.
-    {!Delimited_event.synchronize} releases it, and so do {!Stream.synchronize} and
-    {!Stream.destroy} of its stream, and {!Context.synchronize} for {!Stream.no_stream}. This
-    includes releases by a finalizer of the program, which can run at any allocation inside those
-    calls. HIP would otherwise use a destroyed event, or destroy it twice, and can crash. The same
-    can happen if a finalizer of the program raises during a release: the event can then be
-    destroyed without being marked as released, and must not be used again. *)
+    {!Delimited_event.synchronize} releases the event, and so do {!Stream.synchronize} and
+    {!Stream.destroy} of its stream, and {!Context.synchronize} for {!Stream.no_stream}. HIP destroys
+    it once, and never while it uses it, whenever the release comes:
+    - Several threads, also of different domains, can use and release an event at once. The release
+      waits for the HIP calls on the event that other threads have in progress, but not for the
+      {!hip_call_hook} of these, which can still run once the event is destroyed.
+    - A finalizer of the program can release the event at any point of another call on it.
+
+    A call that comes after the release finds the event released, and makes no HIP call. If a
+    finalizer of the program raises during a release, {!hip_call_hook} perhaps does not hear of the
+    destruction, but {!Delimited_event.is_released} is right, and the release can be tried again.
+
+    This is about the event. For the stream that {!Delimited_event.record} and
+    {!Delimited_event.wait} take, {!Stream.destroy} says what the caller must ensure. *)
 module Delimited_event : sig
   type t
 
@@ -912,6 +917,8 @@ module Delimited_event : sig
       released. *)
 
   val is_released : t -> bool
+  (** Whether HIP has destroyed the event. Once true, it stays so. If HIP refuses to destroy the
+      event it stays false, and a later release tries again. *)
 end
 
 (** HIP graphs: capture a sequence of stream operations once, then replay it with a single launch
