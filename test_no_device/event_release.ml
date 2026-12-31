@@ -9,6 +9,12 @@ let stub = Test_support.stub_variable
 let read name = Ctypes.( !@ ) (stub name)
 let set name value = Ctypes.( <-@ ) (stub name) value
 
+let stub_function name typ =
+  Ctypes.(coerce (ptr void) (Foreign.funptr typ))
+    (Ctypes.ptr_of_raw_address (Hipjit_loader.symbol_address Hip_ffi.C.library name))
+
+let get_hold () = stub_function "stub_get_hold" Ctypes.(void @-> returning int) ()
+let set_hold value = stub_function "stub_set_hold" Ctypes.(int @-> returning void) value
 let failf format = Printf.ksprintf failwith format
 
 (* No event is left, and none was misused. *)
@@ -105,30 +111,82 @@ let destroyed_inside_record () =
     failwith "the stream is destroyed inside record: it owns an event";
   more
 
-(* HIP refuses the destruction of an event that no stream will release later. The collector then
-   tries again. *)
-let refused_for_good name leave_event =
-  let[@inline never] drop () =
-    set "stub_refusals" 1;
-    leave_event (Stream.create ())
-  in
-  drop ();
-  if read "stub_refusals" <> 0 then failf "%s: nothing was refused" name;
-  Gc.full_major ();
-  Gc.full_major ();
-  check_events name
+let owned = Stream.total_unreleased_unfinished_delimited_events
 
-let refused_with_its_stream stream =
+(* HIP refuses the first [refusals] destructions of an event that no stream will release later. Each
+   collection tries again. *)
+let refused_for_good ~refusals name leave_event =
+  let name = Printf.sprintf "%s, %d refused" name refusals in
+  let stream = Stream.create () in
+  set "stub_refusals" refusals;
+  leave_event stream;
+  if owned stream <> (0, 0, 0) then failf "%s: the destroyed stream owns an event" name;
+  for _ = 0 to refusals do
+    Gc.full_major ()
+  done;
+  if read "stub_refusals" <> 0 then failf "%s: too few tries" name;
+  check_events name;
+  if owned stream <> (0, 0, 0) then failf "%s: the destroyed stream owns an event" name
+
+let[@inline never] refused_with_its_stream stream =
   let event = Delimited_event.record stream in
   attempt (fun stream _ -> Stream.destroy stream) stream event
 
-let refused_inside_record stream =
-  hip_call_hook :=
-    Some (fun ~message ~status:_ -> if message = "hip_event_record" then Stream.destroy stream);
-  (match Delimited_event.record stream with
-  | _ -> failwith "record accepts a destroyed stream"
-  | exception Use_after_free _ -> ());
-  hip_call_hook := None
+let with_hook hook f =
+  hip_call_hook := Some (fun ~message ~status:_ -> hook message);
+  Fun.protect ~finally:(fun () -> hip_call_hook := None) f
+
+let[@inline never] refused_inside_record stream =
+  with_hook
+    (fun message -> if message = "hip_event_record" then Stream.destroy stream)
+    (fun () ->
+      match Delimited_event.record stream with
+      | _ -> failwith "record accepts a destroyed stream"
+      | exception Use_after_free _ -> ())
+
+(* A failed recording takes only its own event from the stream. *)
+let rollback_spares_others () =
+  let stream, event = recorded () in
+  Delimited_event.synchronize event;
+  let before = owned stream in
+  with_hook
+    (fun message -> if message = "hip_event_record" then raise Exit)
+    (fun () -> attempt (fun stream _ -> ignore (Delimited_event.record stream)) stream event);
+  if before <> (1, 0, 0) || owned stream <> before then
+    failwith "a failed recording changes what else the stream owns";
+  Stream.destroy stream;
+  check_events "a failed recording"
+
+(* The hook makes a recording fail, and a finalizer raises at each allocation of the rollback. *)
+let interrupted_rollback ~refusals =
+  let name = Printf.sprintf "an interrupted rollback of record, %d refused" refusals in
+  at_each_allocation @@ fun n ->
+  let stream = Stream.create () in
+  let failed = ref false and count = ref 0 and raised = ref false in
+  set "stub_refusals" refusals;
+  with_hook
+    (fun message ->
+      if message = "hip_event_record" then (
+        failed := true;
+        raise Exit))
+    (fun () ->
+      Test_support.at_allocations
+        (fun () ->
+          if !failed then (
+            incr count;
+            if !count = n then (
+              raised := true;
+              raise Exit)))
+        (fun () ->
+          (try ignore (Delimited_event.record stream) with Exit -> ());
+          failed := false));
+  if owned stream <> (0, 0, 0) then failf "%s: the stream owns the event" name;
+  for _ = 0 to refusals do
+    Gc.full_major ()
+  done;
+  Stream.destroy stream;
+  check_events name;
+  !raised
 
 (* The hook of a synchronization records an event, which that synchronization has not waited for. *)
 let recorded_meanwhile () =
@@ -154,12 +212,13 @@ let overlapped (first_name, first) (second_name, second) =
   let name = Printf.sprintf "%s during %s on another thread" second_name first_name in
   let stream, event = recorded () in
   let start call =
-    let finished = Atomic.make false in
+    let started = Atomic.make false and finished = Atomic.make false in
     let run () =
+      Atomic.set started true;
       attempt call stream event;
       Atomic.set finished true
     in
-    (Thread.create run (), finished)
+    (Thread.create run (), started, finished)
   in
   let wait_until condition ~seconds =
     let deadline = Unix.gettimeofday () +. seconds in
@@ -167,14 +226,16 @@ let overlapped (first_name, first) (second_name, second) =
       Thread.delay 0.0005
     done
   in
-  set "stub_hold" 1;
-  let first, first_finished = start first in
-  wait_until (fun () -> read "stub_hold" = 2 || Atomic.get first_finished) ~seconds:60.;
-  if read "stub_hold" <> 2 then failf "%s: the first call never reached HIP" name;
-  let second, second_finished = start second in
+  set_hold 1;
+  let first, _, first_finished = start first in
+  wait_until (fun () -> get_hold () = 2 || Atomic.get first_finished) ~seconds:60.;
+  if get_hold () <> 2 then failf "%s: the first call never reached HIP" name;
+  let second, second_started, second_finished = start second in
+  wait_until (fun () -> Atomic.get second_started) ~seconds:60.;
+  if not (Atomic.get second_started) then failf "%s: the second call never started" name;
   (* It need not finish: a release waits for the first call. *)
   wait_until (fun () -> Atomic.get second_finished) ~seconds:0.02;
-  set "stub_hold" 0;
+  set_hold 0;
   List.iter Thread.join [ first; second ];
   Stream.destroy stream;
   check_events name
@@ -194,8 +255,14 @@ let () =
   List.iter (interrupted ~refusals:0) releases;
   List.iter (interrupted ~refusals:1) releases;
   destroyed_inside_record ();
-  refused_for_good "a refusal while the stream is destroyed" refused_with_its_stream;
-  refused_for_good "a refusal in the rollback of record" refused_inside_record;
+  List.iter
+    (fun refusals ->
+      refused_for_good ~refusals "destroying the stream" refused_with_its_stream;
+      refused_for_good ~refusals "the rollback of record" refused_inside_record;
+      interrupted_rollback ~refusals)
+    [ 1; 2 ];
+  interrupted_rollback ~refusals:0;
+  rollback_spares_others ();
   recorded_meanwhile ();
   each overlapped;
   List.iter (fun release -> List.iter (overlapped release) calls) releases;

@@ -180,6 +180,7 @@
  (modules event_release)
  (enabled_if
   (= %{system} linux))
- (libraries hip ctypes unix threads.posix test_support)
+ (libraries hip hip_ffi hipjit_loader ctypes ctypes.foreign unix threads.posix
+  test_support)
  (action
   (run %{test} %{dep:event_release_hip.so})))

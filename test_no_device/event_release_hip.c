@@ -12,12 +12,11 @@
 #define ADD(counter, n) __atomic_add_fetch(&(counter), n, __ATOMIC_SEQ_CST)
 #define READ(counter) __atomic_load_n(&(counter), __ATOMIC_SEQ_CST)
 
-/* Read and set by the test. */
+/* Read and set by the test, while no other thread is here. */
 int stub_creations = 0;
 int stub_destructions = 0;
 int stub_misuses = 0;   /* a call on a destroyed event, or a destruction during a call */
 int stub_refusals = 0;  /* how many of the next destructions are refused */
-int stub_hold = 0;      /* set to 1, the next call on an event makes it 2 and lasts until it is 0 */
 
 typedef struct {
   int users;
@@ -27,10 +26,16 @@ typedef struct {
 static event_t events[1 << 16];
 static char stream;
 
+/* Set to 1, the next call on an event makes it 2 and lasts until it is 0. The test uses it while
+   other threads are here, so by these functions. */
+static int holding = 0;
+int stub_get_hold(void) { return READ(holding); }
+void stub_set_hold(int value) { __atomic_store_n(&holding, value, __ATOMIC_SEQ_CST); }
+
 static void hold(void) {
   int armed = 1;
-  if (__atomic_compare_exchange_n(&stub_hold, &armed, 2, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST))
-    while (READ(stub_hold) != 0) usleep(100);
+  if (__atomic_compare_exchange_n(&holding, &armed, 2, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST))
+    while (READ(holding) != 0) usleep(100);
 }
 
 static hipError_t use(hipEvent_t handle) {

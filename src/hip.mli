@@ -634,7 +634,7 @@ module Stream : sig
       graph executables alive for the rest of the process, since work may outlive the stream.
       In that case each owned event is synchronized separately before release. If that wait
       also fails, or HIP refuses to destroy the event, the event remains usable and its finalizer
-      takes over cleanup.
+      takes over cleanup. If HIP refuses that too, a later garbage collection tries again.
 
       If {!mem_free} or the finalizer of one of the stream's allocations is freeing at the same
       time, the driver destruction happens when that free is done, and {!mem_free} raises its error.
